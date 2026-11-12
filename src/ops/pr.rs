@@ -101,6 +101,46 @@ pub fn pr_urls_map(conn: &Connection, item_type: &str) -> Result<HashMap<i64, Ve
     Ok(map)
 }
 
+pub fn pr_urls_for_ids(
+    conn: &Connection,
+    item_type: &str,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<String>>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let id_strs: Vec<String> = ids.iter().map(i64::to_string).collect();
+    let placeholders = crate::ops::sql_placeholders(id_strs.len());
+    let sql = format!(
+        "SELECT source_item_id, target_item_id FROM context_links \
+         WHERE source_item_type = ? AND source_item_id IN ({placeholders}) AND target_item_type = 'pr' \
+         ORDER BY id ASC"
+    );
+    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(id_strs.len() + 1);
+    params.push(&item_type);
+    for s in &id_strs {
+        params.push(s);
+    }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+        let sid_str = row.get_ref(0)?.as_str()?;
+        let sid = sid_str.parse::<i64>().unwrap_or(0);
+        let tid: String = row.get(1)?;
+        Ok((sid, tid))
+    })?;
+    let mut map: HashMap<i64, Vec<String>> = HashMap::with_capacity(ids.len());
+    for r in rows {
+        let (sid, tid) = r?;
+        if sid > 0 {
+            let entry = map.entry(sid).or_default();
+            if !entry.contains(&tid) {
+                entry.push(tid);
+            }
+        }
+    }
+    Ok(map)
+}
+
 fn ref_item_exists(conn: &Connection, item_type: &RefItemType, id: i64) -> Result<bool> {
     let table = match item_type {
         RefItemType::Decision => "decisions",
@@ -198,5 +238,57 @@ pub fn handle(conn: &Connection, cmd: PrCmd, root: Option<&Path>) -> Result<Valu
                 .collect::<Vec<_>>();
             Ok(serde_json::json!({ "pr": url, "referenced_by": rows }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr_urls_for_ids_handles_empty_and_multi_id_batches() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::schema::SCHEMA).unwrap();
+
+        assert!(pr_urls_for_ids(&conn, "decision", &[]).unwrap().is_empty());
+
+        attach(
+            &conn,
+            "decision",
+            1,
+            &[
+                "https://github.com/org/repo/pull/10".to_string(),
+                "https://github.com/org/repo/pull/11".to_string(),
+            ],
+        )
+        .unwrap();
+        attach(
+            &conn,
+            "decision",
+            2,
+            &["https://github.com/org/repo/pull/20".to_string()],
+        )
+        .unwrap();
+        attach(
+            &conn,
+            "system_pattern",
+            1,
+            &["https://github.com/org/repo/pull/99".to_string()],
+        )
+        .unwrap();
+
+        let map = pr_urls_for_ids(&conn, "decision", &[1, 2, 3]).unwrap();
+        assert_eq!(
+            map.get(&1),
+            Some(&vec![
+                "https://github.com/org/repo/pull/10".to_string(),
+                "https://github.com/org/repo/pull/11".to_string()
+            ])
+        );
+        assert_eq!(
+            map.get(&2),
+            Some(&vec!["https://github.com/org/repo/pull/20".to_string()])
+        );
+        assert!(!map.contains_key(&3));
     }
 }

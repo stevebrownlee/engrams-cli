@@ -16,7 +16,7 @@
 //! written but never surfaced.
 
 use anyhow::Result;
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::Connection;
 
 /// Exponential recency-decay constant (per day). Half-life ≈ ln(2)/LAMBDA ≈ 60 days.
@@ -75,10 +75,21 @@ pub fn effective_confidence(
     last_confirmed_at: Option<&str>,
     timestamp: &str,
 ) -> f64 {
-    let anchor = last_confirmed_at.unwrap_or(timestamp);
-    let age_days = chrono::DateTime::parse_from_rfc3339(anchor)
+    effective_confidence_at(confidence, last_confirmed_at, timestamp, Utc::now())
+}
+
+/// Like [`effective_confidence`], accepting a caller-supplied `now` so row loops
+/// compute `Utc::now()` once per command instead of once per row.
+pub fn effective_confidence_at(
+    confidence: f64,
+    last_accessed_at: Option<&str>,
+    created_at: &str,
+    now: DateTime<Utc>,
+) -> f64 {
+    let anchor = last_accessed_at.unwrap_or(created_at);
+    let age_days = DateTime::parse_from_rfc3339(anchor)
         .ok()
-        .map(|t| (Utc::now() - t.with_timezone(&Utc)).num_seconds() as f64 / 86_400.0)
+        .map(|t| (now - t.with_timezone(&Utc)).num_seconds() as f64 / 86_400.0)
         .unwrap_or(0.0)
         .max(0.0);
     (confidence * (-LAMBDA * age_days).exp()).clamp(0.0, 1.0)
@@ -117,4 +128,35 @@ pub fn reinforce(conn: &Connection, table: &str, ids: &[i64]) -> Result<()> {
     }
     conn.execute(&sql, rusqlite::params_from_iter(params))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn effective_confidence_at_matches_decay_and_clamping() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 12, 0, 0, 0).unwrap();
+        // Zero elapsed time -> stored confidence unchanged.
+        let c0 = effective_confidence_at(0.8, None, "2026-11-12T00:00:00Z", now);
+        assert!((c0 - 0.8).abs() < 1e-12);
+
+        // ~60 days elapsed -> roughly half confidence.
+        let c60 = effective_confidence_at(1.0, None, "2026-09-13T00:00:00Z", now);
+        assert!((c60 - 0.5).abs() < 0.01);
+
+        // last_confirmed_at overrides created_at.
+        let confirmed = effective_confidence_at(
+            0.9,
+            Some("2026-11-12T00:00:00Z"),
+            "2025-01-01T00:00:00Z",
+            now,
+        );
+        assert!((confirmed - 0.9).abs() < 1e-12);
+
+        // Future timestamp (clock skew) clamps age to 0.
+        let future = effective_confidence_at(0.75, None, "2026-12-01T00:00:00Z", now);
+        assert!((future - 0.75).abs() < 1e-12);
+    }
 }

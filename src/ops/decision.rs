@@ -162,6 +162,7 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
             tags,
             limit,
             all,
+            include_archived: _, // Wired in Wave 1D
             filter,
         } => {
             let has_filter = filter.as_deref().is_some_and(|f| !f.trim().is_empty());
@@ -282,6 +283,7 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
             query,
             limit,
             all,
+            include_archived: _, // Wired in Wave 1D
             snippets,
         } => {
             if query.trim().is_empty() {

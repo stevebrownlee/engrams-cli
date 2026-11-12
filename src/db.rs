@@ -7,27 +7,37 @@ use std::sync::OnceLock;
 
 pub const LATEST_VERSION: i32 = 17;
 
+thread_local! {
+    static LAST_OPENED_VERSION: std::cell::RefCell<Option<(String, i32)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn get_user_version(conn: &Connection) -> Result<i32> {
     let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     Ok(version)
 }
 
 pub fn set_user_version(conn: &Connection, version: i32) -> Result<()> {
-    conn.execute(&format!("PRAGMA user_version = {}", version), [])?;
+    conn.pragma_update(None, "user_version", version)?;
+    LAST_OPENED_VERSION.with(|slot| *slot.borrow_mut() = None);
     Ok(())
 }
 
 pub fn has_tables(conn: &Connection) -> Result<bool> {
-    let count: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%')",
         [],
         |row| row.get(0),
     )?;
-    Ok(count > 0)
+    Ok(exists)
 }
 
 pub fn validate_version(conn: &Connection, is_migrate_or_init: bool) -> Result<()> {
-    let user_ver = get_user_version(conn)?;
+    let cached = LAST_OPENED_VERSION.with(|slot| slot.borrow_mut().take());
+    let user_ver = match (cached, conn.path()) {
+        (Some((cached_path, ver)), Some(cur_path)) if cached_path == cur_path => ver,
+        _ => get_user_version(conn)?,
+    };
     if user_ver < LATEST_VERSION {
         if !is_migrate_or_init {
             anyhow::bail!(
@@ -406,7 +416,14 @@ pub fn open(db_path: &Path) -> Result<Connection> {
     }
 
     let conn = Connection::open(db_path)?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8000;",
+    )?;
 
     // Register exp() — bundled SQLite may lack math functions; used by scoring.rs
     conn.create_scalar_function(
@@ -419,14 +436,22 @@ pub fn open(db_path: &Path) -> Result<Connection> {
         },
     )?;
 
-    let has_tbls = has_tables(&conn)?;
-    let user_ver = get_user_version(&conn)?;
+    let mut user_ver = get_user_version(&conn)?;
+    if user_ver != LATEST_VERSION {
+        if !has_tables(&conn)? {
+            conn.execute_batch(SCHEMA)?;
+            set_user_version(&conn, LATEST_VERSION)?;
+            user_ver = LATEST_VERSION;
+        } else if user_ver == 0 {
+            set_user_version(&conn, LATEST_VERSION)?;
+            user_ver = LATEST_VERSION;
+        }
+    }
 
-    if !has_tbls {
-        conn.execute_batch(SCHEMA)?;
-        set_user_version(&conn, LATEST_VERSION)?;
-    } else if user_ver == 0 {
-        set_user_version(&conn, LATEST_VERSION)?;
+    if let Some(p) = conn.path().filter(|p| !p.is_empty()) {
+        LAST_OPENED_VERSION.with(|slot| {
+            *slot.borrow_mut() = Some((p.to_owned(), user_ver));
+        });
     }
 
     Ok(conn)
@@ -621,5 +646,56 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn test_open_configures_wal_pragmas_and_fast_paths_latest_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("engrams").join("context.db");
+
+        // Fresh DB: initializes schema and stamps LATEST_VERSION.
+        {
+            let conn = open(&db_path).unwrap();
+            assert!(has_tables(&conn).unwrap());
+            assert_eq!(get_user_version(&conn).unwrap(), LATEST_VERSION);
+            validate_version(&conn, false).unwrap();
+
+            let journal_mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            let fk: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(fk, 1);
+            let sync_mode: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(sync_mode, 1); // NORMAL
+            let busy_ms: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(busy_ms, 5000);
+            let temp_store: i64 = conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(temp_store, 2); // MEMORY
+            let cache_size: i64 = conn
+                .query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(cache_size, -8000);
+        }
+
+        // Fast-path proof: an empty DB pre-stamped to LATEST_VERSION skips has_tables/SCHEMA.
+        let fast_path_db = dir.path().join("fast.db");
+        {
+            let raw = Connection::open(&fast_path_db).unwrap();
+            set_user_version(&raw, LATEST_VERSION).unwrap();
+        }
+        {
+            let conn = open(&fast_path_db).unwrap();
+            assert!(!has_tables(&conn).unwrap());
+            validate_version(&conn, false).unwrap();
+        }
     }
 }

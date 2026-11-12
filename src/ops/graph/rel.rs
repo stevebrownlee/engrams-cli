@@ -3,6 +3,8 @@
 //! Unknown relationship names are preserved (free-form passthrough) and
 //! treated as symmetric `relates_to`-equivalent edges by analytics.
 
+use std::borrow::Cow;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Symmetry {
     Directed,
@@ -187,44 +189,53 @@ pub fn lookup(name: &str) -> Option<&'static RelSpec> {
     RELS.iter().find(|r| r.canonical == name)
 }
 
-/// Normalize a relationship name to `(canonical, swap)`.
-///
-/// - canonical name → `(name, false)`
-/// - known inverse name → `(canonical, true)`; the caller must swap
-///   source/target so the link is stored in the canonical direction
-/// - unknown name → `(name, false)` passthrough
-pub fn normalize(name: &str) -> (String, bool) {
-    if lookup(name).is_some() {
-        return (name.to_string(), false);
+fn lookup_static(name: &str) -> Option<(&'static str, bool)> {
+    if let Some(spec) = lookup(name) {
+        return Some((spec.canonical, false));
     }
     if let Some(spec) = RELS.iter().find(|r| r.inverse == Some(name)) {
-        return (spec.canonical.to_string(), true);
-    }
-    // Fold hyphenated and case variants (e.g. `relates-to`, `implemented-by`, `superseded-by`).
-    let folded: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c == '-' {
-                '_'
-            } else {
-                c.to_ascii_lowercase()
-            }
-        })
-        .collect();
-    if lookup(&folded).is_some() {
-        return (folded, false);
-    }
-    if let Some(spec) = RELS.iter().find(|r| r.inverse == Some(folded.as_str())) {
-        return (spec.canonical.to_string(), true);
+        return Some((spec.canonical, true));
     }
     // Fold unambiguous relationship synonyms observed in production exports (Idea 8).
-    match folded.as_str() {
-        "related_to" | "related" | "links_to" => ("relates_to".to_string(), false),
-        "caused" => ("causes".to_string(), false),
-        "extends" | "elaborates" | "builds_on" => ("refines".to_string(), false),
-        _ => (name.to_string(), false),
+    match name {
+        "related_to" | "related" | "links_to" => Some(("relates_to", false)),
+        "caused" => Some(("causes", false)),
+        "extends" | "elaborates" | "builds_on" => Some(("refines", false)),
+        _ => None,
     }
+}
+
+/// Normalize a relationship name to `(canonical, swap)`.
+///
+/// - canonical or synonym name → `(Cow::Borrowed(canonical), false)`
+/// - known inverse name → `(Cow::Borrowed(canonical), true)`; the caller must swap
+///   source/target so the link is stored in the canonical direction
+/// - unknown name → `(Cow::Borrowed(name), false)` when already lowercase/underscore,
+///   or `(Cow::Owned(folded), false)` when folded from uppercase/hyphens/whitespace
+pub fn normalize(name: &str) -> (Cow<'_, str>, bool) {
+    if let Some((canonical, swap)) = lookup_static(name) {
+        return (Cow::Borrowed(canonical), swap);
+    }
+    if !name
+        .bytes()
+        .any(|b| b.is_ascii_uppercase() || b == b'-' || b.is_ascii_whitespace())
+    {
+        return (Cow::Borrowed(name), false);
+    }
+    // Fold hyphenated and case variants (e.g. `relates-to`, `implemented-by`, `superseded-by`).
+    let trimmed = name.trim();
+    let mut folded = String::with_capacity(trimmed.len());
+    for c in trimmed.chars() {
+        if c == '-' {
+            folded.push('_');
+        } else {
+            folded.push(c.to_ascii_lowercase());
+        }
+    }
+    if let Some((canonical, swap)) = lookup_static(&folded) {
+        return (Cow::Borrowed(canonical), swap);
+    }
+    (Cow::Owned(folded), false)
 }
 
 /// Unknown rels are treated as symmetric for analytics.
@@ -241,18 +252,49 @@ mod tests {
 
     #[test]
     fn normalize_canonical_passthrough() {
-        assert_eq!(normalize("depends_on"), ("depends_on".to_string(), false));
+        let (rel, swap) = normalize("depends_on");
+        assert!(matches!(rel, Cow::Borrowed("depends_on")));
+        assert!(!swap);
     }
 
     #[test]
     fn normalize_inverse_swaps() {
-        assert_eq!(normalize("contains"), ("part_of".to_string(), true));
-        assert_eq!(normalize("anchors"), ("anchored_to".to_string(), true));
+        assert!(matches!(
+            normalize("contains"),
+            (Cow::Borrowed("part_of"), true)
+        ));
+        assert!(matches!(
+            normalize("anchors"),
+            (Cow::Borrowed("anchored_to"), true)
+        ));
     }
 
     #[test]
     fn normalize_unknown_passthrough() {
-        assert_eq!(normalize("whatever"), ("whatever".to_string(), false));
+        assert!(matches!(
+            normalize("whatever"),
+            (Cow::Borrowed("whatever"), false)
+        ));
+        let (folded_unknown, swap) = normalize("Custom-Rel");
+        assert!(matches!(folded_unknown, Cow::Owned(_)));
+        assert_eq!(folded_unknown, "custom_rel");
+        assert!(!swap);
+    }
+
+    #[test]
+    fn normalize_folded_known_still_borrows_static() {
+        assert!(matches!(
+            normalize("related-to"),
+            (Cow::Borrowed("relates_to"), false)
+        ));
+        assert!(matches!(
+            normalize("implemented-by"),
+            (Cow::Borrowed("implements"), true)
+        ));
+        assert!(matches!(
+            normalize("DEPENDS_ON"),
+            (Cow::Borrowed("depends_on"), false)
+        ));
     }
 
     #[test]
@@ -335,8 +377,8 @@ mod tests {
         assert!(!causes.functional_to);
         assert!(causes.domain.is_empty() && causes.range.is_empty());
         assert_eq!(causes.inverse, Some("caused_by"));
-        assert_eq!(normalize("caused_by"), ("causes".to_string(), true));
-        assert_eq!(normalize("causes"), ("causes".to_string(), false));
+        assert_eq!(normalize("caused_by"), (Cow::Borrowed("causes"), true));
+        assert_eq!(normalize("causes"), (Cow::Borrowed("causes"), false));
     }
 
     #[test]
@@ -346,7 +388,7 @@ mod tests {
         assert_eq!(spec.domain, ["system_pattern"]);
         assert_eq!(spec.range, ["progress_entry"]);
         assert_eq!(spec.inverse, Some("derives"));
-        assert_eq!(normalize("derives"), ("derived_from".to_string(), true));
+        assert_eq!(normalize("derives"), (Cow::Borrowed("derived_from"), true));
     }
 
     #[test]
@@ -368,7 +410,7 @@ mod tests {
         );
         assert_eq!(spec.range, ["schema"]);
         assert_eq!(spec.inverse, Some("has_member"));
-        assert_eq!(normalize("has_member"), ("member_of".to_string(), true));
-        assert_eq!(normalize("member_of"), ("member_of".to_string(), false));
+        assert_eq!(normalize("has_member"), (Cow::Borrowed("member_of"), true));
+        assert_eq!(normalize("member_of"), (Cow::Borrowed("member_of"), false));
     }
 }

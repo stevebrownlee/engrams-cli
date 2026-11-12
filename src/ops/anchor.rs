@@ -273,6 +273,35 @@ pub fn anchors_map(conn: &Connection, item_type: &str) -> Result<HashMap<i64, Ve
     Ok(map)
 }
 
+pub fn anchors_for_ids(
+    conn: &Connection,
+    item_type: &str,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<String>>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = crate::ops::sql_placeholders(ids.len());
+    let sql = format!(
+        "SELECT item_id, path FROM item_anchors WHERE item_type = ? AND item_id IN ({placeholders}) ORDER BY id ASC"
+    );
+    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(ids.len() + 1);
+    params.push(&item_type);
+    for id in ids {
+        params.push(id);
+    }
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut map: HashMap<i64, Vec<String>> = HashMap::with_capacity(ids.len());
+    for r in rows {
+        let (id, path) = r?;
+        map.entry(id).or_default().push(path);
+    }
+    Ok(map)
+}
+
 fn ref_item_exists(conn: &Connection, item_type: &RefItemType, id: i64) -> Result<bool> {
     let table = match item_type {
         RefItemType::Decision => "decisions",
@@ -446,46 +475,31 @@ pub fn handle_relevant(
             format!("SELECT {}, {score} AS score FROM decisions WHERE id IN ({}) AND status = 'active' AND archived = 0 ORDER BY score DESC", crate::models::DECISION_COLS, placeholders)
         };
         let mut stmt = conn.prepare(&sql)?;
-        let mut p = Vec::<&dyn rusqlite::ToSql>::new();
+        let mut p = Vec::<&dyn rusqlite::ToSql>::with_capacity(decision_ids.len());
         for id in &decision_ids {
             p.push(id);
         }
         let rows = stmt.query_map(rusqlite::params_from_iter(p), |row| {
-            let tags_str: Option<String> = row.get("tags")?;
-            let tags = match tags_str {
-                Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-                None => Value::Null,
-            };
-            Ok(Decision {
-                id: row.get("id")?,
-                uuid: row.get("uuid")?,
-                summary: row.get("summary")?,
-                rationale: row.get("rationale")?,
-                implementation_details: row.get("implementation_details")?,
-                tags: if tags.is_null() { None } else { Some(tags) },
-                timestamp: row.get("timestamp")?,
-                status: row.get("status")?,
-                commit_sha: row.get("commit_sha")?,
-                pr_urls: Vec::new(),
-                anchors: Vec::new(),
-                importance: row.get("importance")?,
-                access_count: row.get("access_count")?,
-                last_accessed_at: row.get("last_accessed_at")?,
-                archived: row.get("archived")?,
-                contract: row.get("contract")?,
-                score: Some(row.get("score")?),
-            })
+            let mut d = Decision::from_row(row)?;
+            d.score = Some(row.get(14)?);
+            Ok(d)
         })?;
         for r in rows {
-            let mut d = r?;
-            d.pr_urls = crate::ops::pr::pr_urls_for(conn, "decision", d.id)?;
-            d.anchors = anchors_for(conn, "decision", d.id)?;
-            decisions.push(d);
+            decisions.push(r?);
         }
+        let fetched_ids: Vec<i64> = decisions.iter().map(|d| d.id).collect();
+        let mut pr_map = crate::ops::pr::pr_urls_for_ids(conn, "decision", &fetched_ids)?;
+        let mut anchor_map = anchors_for_ids(conn, "decision", &fetched_ids)?;
+        for d in &mut decisions {
+            d.pr_urls = pr_map.remove(&d.id).unwrap_or_default();
+            d.anchors = anchor_map.remove(&d.id).unwrap_or_default();
+        }
+        crate::ops::scoring::reinforce(conn, "decisions", &fetched_ids)?;
     }
 
     let mut patterns = Vec::new();
     if !pattern_ids.is_empty() {
+        let now = Utc::now();
         let placeholders = crate::ops::sql_placeholders(pattern_ids.len());
         let pat_score = format!(
             "({} * {})",
@@ -494,23 +508,34 @@ pub fn handle_relevant(
         );
         let sql = format!("SELECT id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at, {pat_score} AS score FROM system_patterns WHERE id IN ({}) AND archived = 0 ORDER BY score DESC", placeholders);
         let mut stmt = conn.prepare(&sql)?;
-        let mut p = Vec::<&dyn rusqlite::ToSql>::new();
+        let mut p = Vec::<&dyn rusqlite::ToSql>::with_capacity(pattern_ids.len());
         for id in &pattern_ids {
             p.push(id);
         }
         let rows = stmt.query_map(rusqlite::params_from_iter(p), |row| {
-            let tags_str: Option<String> = row.get(4)?;
-            let tags = match tags_str {
-                Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-                None => Value::Null,
+            let tags = match row.get_ref(4)?.as_str_or_null()? {
+                Some(s) => match serde_json::from_str::<Value>(s) {
+                    Ok(v) if !v.is_null() => Some(v),
+                    _ => None,
+                },
+                None => None,
             };
+            let timestamp: String = row.get(5)?;
+            let confidence: f64 = row.get(13)?;
+            let last_confirmed_at: Option<String> = row.get(14)?;
+            let effective_confidence = crate::ops::scoring::effective_confidence_at(
+                confidence,
+                last_confirmed_at.as_deref(),
+                &timestamp,
+                now,
+            );
             Ok(Pattern {
                 id: row.get(0)?,
                 uuid: row.get(1)?,
                 name: row.get(2)?,
                 description: row.get(3)?,
-                tags: if tags.is_null() { None } else { Some(tags) },
-                timestamp: row.get(5)?,
+                tags,
+                timestamp,
                 check_kind: row.get(6)?,
                 check_expr: row.get(7)?,
                 severity: row.get(8)?,
@@ -520,34 +545,24 @@ pub fn handle_relevant(
                 access_count: row.get(10)?,
                 last_accessed_at: row.get(11)?,
                 archived: row.get(12)?,
-                confidence: row.get(13)?,
-                effective_confidence: crate::ops::scoring::effective_confidence(
-                    row.get::<_, f64>(13)?,
-                    row.get::<_, Option<String>>(14)?.as_deref(),
-                    &row.get::<_, String>(5)?,
-                ),
-                last_confirmed_at: row.get(14)?,
+                confidence,
+                effective_confidence,
+                last_confirmed_at,
                 score: Some(row.get(15)?),
             })
         })?;
         for r in rows {
-            let mut pat = r?;
-            pat.pr_urls = crate::ops::pr::pr_urls_for(conn, "system_pattern", pat.id)?;
-            pat.anchors = anchors_for(conn, "system_pattern", pat.id)?;
-            patterns.push(pat);
+            patterns.push(r?);
         }
+        let fetched_ids: Vec<i64> = patterns.iter().map(|pat| pat.id).collect();
+        let mut pr_map = crate::ops::pr::pr_urls_for_ids(conn, "system_pattern", &fetched_ids)?;
+        let mut anchor_map = anchors_for_ids(conn, "system_pattern", &fetched_ids)?;
+        for pat in &mut patterns {
+            pat.pr_urls = pr_map.remove(&pat.id).unwrap_or_default();
+            pat.anchors = anchor_map.remove(&pat.id).unwrap_or_default();
+        }
+        crate::ops::scoring::reinforce(conn, "system_patterns", &fetched_ids)?;
     }
-    // Reinforce-on-read (v0.10.0).
-    crate::ops::scoring::reinforce(
-        conn,
-        "decisions",
-        &decisions.iter().map(|d| d.id).collect::<Vec<_>>(),
-    )?;
-    crate::ops::scoring::reinforce(
-        conn,
-        "system_patterns",
-        &patterns.iter().map(|p| p.id).collect::<Vec<_>>(),
-    )?;
 
     // Tier-4 telemetry: one usage row per retrieval call.
     crate::ops::usage::record(
@@ -798,7 +813,7 @@ pub fn normalize_stored_paths(conn: &mut Connection, root: Option<&Path>) -> Res
     };
     for (lid, src_t, src_id, tgt_t, tgt_id, rel) in link_rows {
         let (canon_rel, swap) = crate::ops::graph::rel::normalize(&rel);
-        if canon_rel != rel || swap {
+        if canon_rel.as_ref() != rel.as_str() || swap {
             let (ns_t, ns_id, nt_t, nt_id) = if swap {
                 (tgt_t, tgt_id, src_t, src_id)
             } else {
@@ -807,7 +822,7 @@ pub fn normalize_stored_paths(conn: &mut Connection, root: Option<&Path>) -> Res
             tx.execute(
                 "UPDATE context_links SET source_item_type = ?1, source_item_id = ?2, \
                  target_item_type = ?3, target_item_id = ?4, relationship_type = ?5 WHERE id = ?6",
-                params![ns_t, ns_id, nt_t, nt_id, canon_rel, lid],
+                params![ns_t, ns_id, nt_t, nt_id, canon_rel.as_ref(), lid],
             )?;
             links_normalized += 1;
         }
@@ -839,4 +854,46 @@ pub fn normalize_stored_paths(conn: &mut Connection, root: Option<&Path>) -> Res
         "progress_suggestions_declined": progress_suggestions_declined,
         "unresolved_anchors": unresolved_anchors,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchors_for_ids_handles_empty_and_multi_id_batches() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::schema::SCHEMA).unwrap();
+
+        assert!(anchors_for_ids(&conn, "decision", &[]).unwrap().is_empty());
+
+        conn.execute(
+            "INSERT INTO item_anchors (item_type, item_id, path, timestamp) VALUES ('decision', 1, 'src/db.rs', '2026-11-12T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO item_anchors (item_type, item_id, path, timestamp) VALUES ('decision', 1, 'src/models.rs', '2026-11-12T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO item_anchors (item_type, item_id, path, timestamp) VALUES ('decision', 2, 'src/cli.rs', '2026-11-12T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO item_anchors (item_type, item_id, path, timestamp) VALUES ('system_pattern', 1, 'src/ops/link.rs', '2026-11-12T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let map = anchors_for_ids(&conn, "decision", &[1, 2, 99]).unwrap();
+        assert_eq!(
+            map.get(&1),
+            Some(&vec!["src/db.rs".to_string(), "src/models.rs".to_string()])
+        );
+        assert_eq!(map.get(&2), Some(&vec!["src/cli.rs".to_string()]));
+        assert!(!map.contains_key(&99));
+    }
 }

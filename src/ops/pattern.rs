@@ -145,7 +145,11 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
             }
             Ok(pattern)
         }
-        PatternCmd::List { tags, limit } => {
+        PatternCmd::List {
+            tags,
+            limit,
+            include_archived: _, // Wired in Wave 1D
+        } => {
             if tags.is_empty() {
                 let mut stmt = conn.prepare("SELECT id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at FROM system_patterns ORDER BY id DESC LIMIT ?")?;
                 let rows = stmt.query_map(params![limit], parse_pattern_row)?;
