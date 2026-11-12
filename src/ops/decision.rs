@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -5,7 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cli::{DecisionCmd, DecisionUpdateArgs};
-use crate::models::Decision;
+use crate::models::{Decision, DECISION_COLS, DECISION_COLS_QUALIFIED};
 use crate::ops::link::delete_links_for;
 
 fn now() -> String {
@@ -27,6 +30,58 @@ where
     } else {
         f(conn)
     }
+}
+
+pub(crate) struct BatchDecisionInput {
+    pub summary: String,
+    pub rationale: Option<String>,
+    pub details: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// Insert one decision inside an active `batch` transaction with validation,
+/// FTS trigger firing, and schema assimilation, while deferring `touch_item`
+/// co-anchor graph scans and skipping per-item `get_decision` read-back.
+pub(crate) fn insert_in_batch(
+    tx: &Connection,
+    input: BatchDecisionInput,
+    has_active_schemas: bool,
+    ws: &crate::db::Workspace,
+) -> Result<i64> {
+    let BatchDecisionInput {
+        summary,
+        rationale,
+        details,
+        tags,
+    } = input;
+    let _ = crate::ops::status::check(
+        "active",
+        crate::ops::status::DECISION_STATUSES,
+        true,
+        "decision",
+    )?;
+    let uuid = Uuid::new_v4().to_string();
+    let timestamp = now();
+    let tags_json = if tags.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&tags)?)
+    };
+    let commit_sha = ws.head_sha();
+
+    tx.execute(
+        "INSERT INTO decisions (uuid, timestamp, summary, rationale, implementation_details, tags, status, commit_sha, importance, contract) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, 5, NULL)",
+        params![uuid, timestamp, summary, rationale, details, tags_json, commit_sha],
+    )?;
+    let id = tx.last_insert_rowid();
+
+    if has_active_schemas {
+        let hits =
+            crate::ops::schemas::assimilate::match_schemas_with_anchors(tx, &summary, &tags, &[])?;
+        crate::ops::schemas::assimilate::record_suggestions(tx, "decision", id, &hits)?;
+    }
+
+    Ok(id)
 }
 
 pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) -> Result<Value> {
@@ -99,11 +154,6 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
                 if !resolved_prs.is_empty() {
                     crate::ops::pr::attach(tx, "decision", id, &resolved_prs)?;
                 }
-                if !anchors.is_empty() {
-                    crate::ops::anchor::attach(tx, "decision", id, &anchors, ws.root.as_deref())?;
-                }
-                crate::ops::graph::rebuild::touch_item(tx, "decision", id, ws.root.as_deref())?;
-
                 if let Some(old) = supersedes {
                     tx.execute(
                         "UPDATE decisions SET status = 'superseded' WHERE id = ?",
@@ -113,6 +163,11 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
                 }
                 for cid in &conflicts_with {
                     insert_link_if_absent(tx, "decision", id, "decision", *cid, "conflicts_with")?;
+                }
+                if !anchors.is_empty() {
+                    crate::ops::anchor::attach(tx, "decision", id, &anchors, ws.root.as_deref())?;
+                } else {
+                    crate::ops::graph::rebuild::touch_item(tx, "decision", id, ws.root.as_deref())?;
                 }
 
                 Ok(id)
@@ -162,7 +217,7 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
             tags,
             limit,
             all,
-            include_archived: _, // Wired in Wave 1D
+            include_archived,
             filter,
         } => {
             let has_filter = filter.as_deref().is_some_and(|f| !f.trim().is_empty());
@@ -176,27 +231,35 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
                 ""
             };
             let col_prefix = if has_filter { "d." } else { "" };
-            let status_term: String = if all {
-                String::new()
-            } else {
-                format!("{}status = 'active'", col_prefix)
-            };
-            let tag_clause = if tags.is_empty() {
-                String::new()
-            } else {
+            let mut clauses: Vec<Cow<'static, str>> = Vec::with_capacity(3);
+            if !tags.is_empty() {
                 let placeholders = crate::ops::sql_placeholders(tags.len());
-                format!(
-                    "EXISTS (SELECT 1 FROM json_each({}tags) WHERE json_each.value IN ({}))",
-                    col_prefix, placeholders
-                )
-            };
-            let where_sql = match (tag_clause.is_empty(), status_term.is_empty()) {
-                (true, true) => String::new(),
-                (true, false) => format!(" WHERE {}", status_term),
-                (false, true) => format!(" WHERE {}", tag_clause),
-                (false, false) => format!(" WHERE {} AND {}", tag_clause, status_term),
-            };
-            let mut p = Vec::<&dyn rusqlite::ToSql>::new();
+                clauses.push(Cow::Owned(format!(
+                    "EXISTS (SELECT 1 FROM json_each({col_prefix}tags) WHERE json_each.value IN ({placeholders}))"
+                )));
+            }
+            if !all {
+                clauses.push(Cow::Borrowed(if has_filter {
+                    "d.status = 'active'"
+                } else {
+                    "status = 'active'"
+                }));
+            }
+            if !include_archived {
+                clauses.push(Cow::Borrowed(if has_filter {
+                    "d.archived = 0"
+                } else {
+                    "archived = 0"
+                }));
+            }
+            let mut where_sql = String::new();
+            for (i, clause) in clauses.iter().enumerate() {
+                where_sql.push_str(if i == 0 { " WHERE " } else { " AND " });
+                where_sql.push_str(clause);
+            }
+            let mut p = Vec::<&dyn rusqlite::ToSql>::with_capacity(
+                usize::from(fts_filter.is_some()) + tags.len() + 1,
+            );
             if let Some(e) = &fts_filter {
                 p.push(e);
             }
@@ -207,25 +270,27 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
             // FTS tables share column names (summary, rationale, …): qualify
             // the select list whenever the join is present.
             let cols = if has_filter {
-                "d.id, d.uuid, d.summary, d.rationale, d.implementation_details, d.tags, d.timestamp, d.status, d.commit_sha, d.importance, d.access_count, d.last_accessed_at, d.archived, d.contract"
+                DECISION_COLS_QUALIFIED
             } else {
-                "id, uuid, summary, rationale, implementation_details, tags, timestamp, status, commit_sha, importance, access_count, last_accessed_at, archived, contract"
+                DECISION_COLS
             };
             let sql = format!(
-                "SELECT {} FROM decisions d{}{} ORDER BY id DESC LIMIT ?",
-                cols, fts_join, where_sql
+                "SELECT {cols} FROM decisions d{fts_join}{where_sql} ORDER BY id DESC LIMIT ?"
             );
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(rusqlite::params_from_iter(p), parse_decision_row)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(p), Decision::from_row)?;
             let mut results = Vec::new();
             for r in rows {
                 results.push(r?);
             }
-            let mut prs_map = crate::ops::pr::pr_urls_map(conn, "decision")?;
-            let mut anchors_map = crate::ops::anchor::anchors_map(conn, "decision")?;
-            for d in &mut results {
-                d.pr_urls = prs_map.remove(&d.id).unwrap_or_default();
-                d.anchors = anchors_map.remove(&d.id).unwrap_or_default();
+            if !results.is_empty() {
+                let ids: Vec<i64> = results.iter().map(|d| d.id).collect();
+                let mut prs_map = crate::ops::pr::pr_urls_for_ids(conn, "decision", &ids)?;
+                let mut anchors_map = crate::ops::anchor::anchors_for_ids(conn, "decision", &ids)?;
+                for d in &mut results {
+                    d.pr_urls = prs_map.remove(&d.id).unwrap_or_default();
+                    d.anchors = anchors_map.remove(&d.id).unwrap_or_default();
+                }
             }
             Ok(serde_json::to_value(results)?)
         }
@@ -283,27 +348,28 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
             query,
             limit,
             all,
-            include_archived: _, // Wired in Wave 1D
+            include_archived,
             snippets,
         } => {
             if query.trim().is_empty() {
                 anyhow::bail!("search query cannot be empty");
             }
             let match_expr = crate::ops::fts_match_expr(&query);
+            let status_clause = if all { "" } else { " AND d.status = 'active'" };
+            let archived_clause = if include_archived {
+                ""
+            } else {
+                " AND d.archived = 0"
+            };
 
             if snippets {
-                let sql = if all {
+                let sql = format!(
                     "SELECT d.id, d.summary, snippet(decisions_fts, -1, '>>', '<<', '…', 12) \
                      FROM decisions d JOIN decisions_fts f ON d.id = f.rowid \
-                     WHERE decisions_fts MATCH ?1 \
+                     WHERE decisions_fts MATCH ?1{status_clause}{archived_clause} \
                      ORDER BY rank LIMIT ?2"
-                } else {
-                    "SELECT d.id, d.summary, snippet(decisions_fts, -1, '>>', '<<', '…', 12) \
-                     FROM decisions d JOIN decisions_fts f ON d.id = f.rowid \
-                     WHERE decisions_fts MATCH ?1 AND d.status = 'active' \
-                     ORDER BY rank LIMIT ?2"
-                };
-                let mut stmt = conn.prepare(sql)?;
+                );
+                let mut stmt = conn.prepare(&sql)?;
                 let rows = stmt.query_map(params![match_expr, limit], |row| {
                     Ok(serde_json::json!({
                         "id": row.get::<_, i64>(0)?,
@@ -317,33 +383,28 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
                 }
                 Ok(serde_json::to_value(results)?)
             } else {
-                let dcols = crate::models::decision_cols_qualified();
-                let sql = if all {
-                    format!(
-                        "SELECT {dcols} \
+                let sql = format!(
+                    "SELECT {} \
                      FROM decisions d JOIN decisions_fts f ON d.id = f.rowid \
-                     WHERE decisions_fts MATCH ?1 \
-                     ORDER BY rank LIMIT ?2"
-                    )
-                } else {
-                    format!(
-                        "SELECT {dcols} \
-                     FROM decisions d JOIN decisions_fts f ON d.id = f.rowid \
-                     WHERE decisions_fts MATCH ?1 AND d.status = 'active' \
-                     ORDER BY rank LIMIT ?2"
-                    )
-                };
+                     WHERE decisions_fts MATCH ?1{status_clause}{archived_clause} \
+                     ORDER BY rank LIMIT ?2",
+                    crate::models::decision_cols_qualified()
+                );
                 let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![match_expr, limit], parse_decision_row)?;
+                let rows = stmt.query_map(params![match_expr, limit], Decision::from_row)?;
                 let mut results = Vec::new();
                 for r in rows {
                     results.push(r?);
                 }
-                let mut prs_map = crate::ops::pr::pr_urls_map(conn, "decision")?;
-                let mut anchors_map = crate::ops::anchor::anchors_map(conn, "decision")?;
-                for d in &mut results {
-                    d.pr_urls = prs_map.remove(&d.id).unwrap_or_default();
-                    d.anchors = anchors_map.remove(&d.id).unwrap_or_default();
+                if !results.is_empty() {
+                    let ids: Vec<i64> = results.iter().map(|d| d.id).collect();
+                    let mut prs_map = crate::ops::pr::pr_urls_for_ids(conn, "decision", &ids)?;
+                    let mut anchors_map =
+                        crate::ops::anchor::anchors_for_ids(conn, "decision", &ids)?;
+                    for d in &mut results {
+                        d.pr_urls = prs_map.remove(&d.id).unwrap_or_default();
+                        d.anchors = anchors_map.remove(&d.id).unwrap_or_default();
+                    }
                 }
                 Ok(serde_json::to_value(results)?)
             }
@@ -527,17 +588,14 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
             }
 
             let repointed = with_transaction(conn, |tx| {
-                let base_sql = format!(
-                    "SELECT {} FROM decisions WHERE id = ?",
-                    crate::models::DECISION_COLS
-                );
+                let base_sql = format!("SELECT {DECISION_COLS} FROM decisions WHERE id = ?");
                 let source: Decision = tx
-                    .query_row(&base_sql, params![source_id], parse_decision_row)
+                    .query_row(&base_sql, params![source_id], Decision::from_row)
                     .optional()?
                     .context(format!("source decision {} not found", source_id))?;
 
                 let target: Decision = tx
-                    .query_row(&base_sql, params![into_id], parse_decision_row)
+                    .query_row(&base_sql, params![into_id], Decision::from_row)
                     .optional()?
                     .context(format!("target decision {} not found", into_id))?;
                 // Merge rationale
@@ -596,41 +654,12 @@ pub fn handle(conn: &Connection, cmd: DecisionCmd, ws: &crate::db::Workspace) ->
     }
 }
 
-fn parse_decision_row(row: &rusqlite::Row) -> rusqlite::Result<Decision> {
-    let tags_str: Option<String> = row.get("tags")?;
-    let tags = match tags_str {
-        Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-        None => Value::Null,
-    };
-
-    Ok(Decision {
-        id: row.get("id")?,
-        uuid: row.get("uuid")?,
-        summary: row.get("summary")?,
-        rationale: row.get("rationale")?,
-        implementation_details: row.get("implementation_details")?,
-        tags: if tags.is_null() { None } else { Some(tags) },
-        timestamp: row.get("timestamp")?,
-        status: row.get("status")?,
-        commit_sha: row.get("commit_sha")?,
-        pr_urls: Vec::new(),
-        anchors: Vec::new(),
-        importance: row.get("importance")?,
-        access_count: row.get("access_count")?,
-        last_accessed_at: row.get("last_accessed_at")?,
-        archived: row.get("archived")?,
-        contract: row.get("contract")?,
-        score: None,
-    })
-}
-
 fn get_decision(conn: &Connection, id: i64) -> Result<Value> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {} FROM decisions WHERE id = ?",
-        crate::models::DECISION_COLS
+        "SELECT {DECISION_COLS} FROM decisions WHERE id = ?"
     ))?;
     let mut decision = stmt
-        .query_row(params![id], parse_decision_row)
+        .query_row(params![id], Decision::from_row)
         .optional()?
         .context(format!("decision {} not found", id))?;
     decision.pr_urls = crate::ops::pr::pr_urls_for(conn, "decision", id)?;
@@ -657,24 +686,26 @@ pub(crate) fn find_similar(conn: &Connection, summary: &str, limit: i64) -> Resu
     if tokens.is_empty() {
         return Ok(Vec::new());
     }
-    // Scope to the summary column; OR between tokens so partial overlap matches
-    let match_expr = format!(
-        "summary : ({})",
-        tokens
-            .iter()
-            .map(|t| format!("\"{}\"", t))
-            .collect::<Vec<_>>()
-            .join(" OR ")
-    );
+    // Scope to the summary column; OR between tokens so partial overlap matches.
+    let cap =
+        12 + tokens.iter().map(|t| t.len() + 2).sum::<usize>() + 4 * tokens.len().saturating_sub(1);
+    let mut match_expr = String::with_capacity(cap);
+    match_expr.push_str("summary : (");
+    for (i, t) in tokens.iter().enumerate() {
+        if i > 0 {
+            match_expr.push_str(" OR ");
+        }
+        let _ = write!(match_expr, "\"{t}\"");
+    }
+    match_expr.push(')');
 
-    let dcols = crate::models::decision_cols_qualified();
     let mut stmt = conn.prepare(&format!(
-        "SELECT {dcols} \
+        "SELECT {DECISION_COLS_QUALIFIED} \
          FROM decisions d JOIN decisions_fts f ON d.id = f.rowid \
          WHERE decisions_fts MATCH ?1 AND d.status = 'active' AND d.archived = 0 \
          ORDER BY rank LIMIT ?2"
     ))?;
-    let rows = stmt.query_map(params![match_expr, limit], parse_decision_row)?;
+    let rows = stmt.query_map(params![match_expr, limit], Decision::from_row)?;
     let mut results = Vec::new();
     for r in rows {
         results.push(r?);
@@ -766,9 +797,11 @@ fn classify_hits(
         .iter()
         .map(|p| crate::ops::anchor::clean_path(p))
         .collect();
+    let hit_ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
+    let mut anchors_map = crate::ops::anchor::anchors_for_ids(conn, "decision", &hit_ids)?;
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
-        let hit_anchors = crate::ops::anchor::anchors_for(conn, "decision", hit.id)?;
+        let hit_anchors = anchors_map.remove(&hit.id).unwrap_or_default();
         let shared = hit_anchors.iter().filter(|a| cleaned.contains(*a)).count();
         let mut v = serde_json::to_value(&hit)?;
         if let Value::Object(map) = &mut v {
@@ -798,15 +831,15 @@ fn merge_text_fields(target: Option<&str>, source: Option<&str>) -> Option<Strin
 }
 
 /// Union two JSON tag arrays, deduplicated, preserving target order first.
-fn merge_tags(target: &Option<Value>, source: &Option<Value>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
+fn merge_tags<'a>(target: &'a Option<Value>, source: &'a Option<Value>) -> Vec<String> {
+    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
     let mut merged = Vec::new();
 
     for tags_val in [target, source] {
         if let Some(Value::Array(arr)) = tags_val {
             for v in arr {
                 if let Value::String(s) = v {
-                    if seen.insert(s.clone()) {
+                    if seen.insert(s.as_str()) {
                         merged.push(s.clone());
                     }
                 }

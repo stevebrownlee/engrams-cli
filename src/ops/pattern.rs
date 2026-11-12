@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::cli::PatternCmd;
 use crate::models::Pattern;
 use crate::ops::link::delete_links_for;
+
+pub(crate) const PATTERN_COLS: &str = "id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at";
 
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -45,6 +47,70 @@ fn validate_check(
             anyhow::bail!("--check-kind and --check must be provided together")
         }
     }
+}
+
+pub(crate) struct BatchPatternInput {
+    pub name: String,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+    pub check_kind: Option<String>,
+    pub check_expr: Option<String>,
+    pub severity: Option<String>,
+}
+
+/// Upsert one pattern inside an active `batch` transaction with check
+/// validation, FTS trigger firing, and schema assimilation, while deferring
+/// `rules::write_through` and `touch_item` co-anchor scans to the batch tail.
+/// Returns `(id, is_checkable)`.
+pub(crate) fn insert_in_batch(
+    tx: &Connection,
+    input: BatchPatternInput,
+    has_active_schemas: bool,
+) -> Result<(i64, bool)> {
+    let BatchPatternInput {
+        name,
+        description,
+        tags,
+        check_kind,
+        check_expr,
+        severity,
+    } = input;
+    let (check_kind, check_expr, severity) = validate_check(check_kind, check_expr, severity)?;
+
+    let uuid = Uuid::new_v4().to_string();
+    let timestamp = now();
+    let tags_json = if tags.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&tags)?)
+    };
+
+    tx.execute(
+        "INSERT INTO system_patterns (uuid, timestamp, name, description, tags, check_kind, check_expr, severity, importance) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 5) \
+         ON CONFLICT(name) DO UPDATE SET \
+           description = COALESCE(excluded.description, system_patterns.description), \
+           tags = COALESCE(excluded.tags, system_patterns.tags), \
+           timestamp = excluded.timestamp, \
+           check_kind = COALESCE(excluded.check_kind, system_patterns.check_kind), \
+           check_expr = COALESCE(excluded.check_expr, system_patterns.check_expr), \
+           severity = excluded.severity, \
+           importance = excluded.importance",
+        params![uuid, timestamp, name, description, tags_json, check_kind, check_expr, severity],
+    )?;
+    let (id, stored_check_kind): (i64, Option<String>) = tx.query_row(
+        "SELECT id, check_kind FROM system_patterns WHERE name = ?",
+        params![name],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+
+    if has_active_schemas {
+        let hits =
+            crate::ops::schemas::assimilate::match_schemas_with_anchors(tx, &name, &tags, &[])?;
+        crate::ops::schemas::assimilate::record_suggestions(tx, "pattern", id, &hits)?;
+    }
+
+    Ok((id, stored_check_kind.is_some()))
 }
 
 pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> Result<Value> {
@@ -108,8 +174,14 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
                     &anchors,
                     ws.root.as_deref(),
                 )?;
+            } else {
+                crate::ops::graph::rebuild::touch_item(
+                    conn,
+                    "system_pattern",
+                    id,
+                    ws.root.as_deref(),
+                )?;
             }
-            crate::ops::graph::rebuild::touch_item(conn, "system_pattern", id, ws.root.as_deref())?;
 
             // Write-through (S7): keep any installed omp rulebook in sync.
             crate::ops::rules::write_through(conn, ws.root.as_deref());
@@ -148,44 +220,57 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
         PatternCmd::List {
             tags,
             limit,
-            include_archived: _, // Wired in Wave 1D
+            include_archived,
         } => {
+            let now = Utc::now();
+            let mut results = Vec::new();
             if tags.is_empty() {
-                let mut stmt = conn.prepare("SELECT id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at FROM system_patterns ORDER BY id DESC LIMIT ?")?;
-                let rows = stmt.query_map(params![limit], parse_pattern_row)?;
-                let mut results = Vec::new();
+                let where_sql = if include_archived {
+                    ""
+                } else {
+                    " WHERE archived = 0"
+                };
+                let sql =
+                    format!("SELECT {PATTERN_COLS} FROM system_patterns{where_sql} ORDER BY id DESC LIMIT ?");
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(params![limit], |row| parse_pattern_row_at(row, now))?;
                 for r in rows {
                     results.push(r?);
                 }
-                let mut prs_map = crate::ops::pr::pr_urls_map(conn, "system_pattern")?;
-                let mut anchors_map = crate::ops::anchor::anchors_map(conn, "system_pattern")?;
-                for d in &mut results {
-                    d.pr_urls = prs_map.remove(&d.id).unwrap_or_default();
-                    d.anchors = anchors_map.remove(&d.id).unwrap_or_default();
-                }
-                Ok(serde_json::to_value(results)?)
             } else {
                 let placeholders = crate::ops::sql_placeholders(tags.len());
-                let query = format!("SELECT id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at FROM system_patterns WHERE EXISTS (SELECT 1 FROM json_each(system_patterns.tags) WHERE json_each.value IN ({})) ORDER BY id DESC LIMIT ?", placeholders);
+                let archived_clause = if include_archived {
+                    ""
+                } else {
+                    " AND archived = 0"
+                };
+                let query = format!(
+                    "SELECT {PATTERN_COLS} FROM system_patterns WHERE EXISTS (SELECT 1 FROM json_each(system_patterns.tags) WHERE json_each.value IN ({placeholders})){archived_clause} ORDER BY id DESC LIMIT ?"
+                );
                 let mut stmt = conn.prepare(&query)?;
-                let mut p = Vec::<&dyn rusqlite::ToSql>::new();
+                let mut p = Vec::<&dyn rusqlite::ToSql>::with_capacity(tags.len() + 1);
                 for tag in &tags {
                     p.push(tag);
                 }
                 p.push(&limit);
-                let rows = stmt.query_map(rusqlite::params_from_iter(p), parse_pattern_row)?;
-                let mut results = Vec::new();
+                let rows = stmt.query_map(rusqlite::params_from_iter(p), |row| {
+                    parse_pattern_row_at(row, now)
+                })?;
                 for r in rows {
                     results.push(r?);
                 }
-                let mut prs_map = crate::ops::pr::pr_urls_map(conn, "system_pattern")?;
-                let mut anchors_map = crate::ops::anchor::anchors_map(conn, "system_pattern")?;
-                for d in &mut results {
-                    d.pr_urls = prs_map.remove(&d.id).unwrap_or_default();
-                    d.anchors = anchors_map.remove(&d.id).unwrap_or_default();
-                }
-                Ok(serde_json::to_value(results)?)
             }
+            if !results.is_empty() {
+                let ids: Vec<i64> = results.iter().map(|pat| pat.id).collect();
+                let mut prs_map = crate::ops::pr::pr_urls_for_ids(conn, "system_pattern", &ids)?;
+                let mut anchors_map =
+                    crate::ops::anchor::anchors_for_ids(conn, "system_pattern", &ids)?;
+                for pat in &mut results {
+                    pat.pr_urls = prs_map.remove(&pat.id).unwrap_or_default();
+                    pat.anchors = anchors_map.remove(&pat.id).unwrap_or_default();
+                }
+            }
+            Ok(serde_json::to_value(results)?)
         }
         PatternCmd::Get { id } => get_pattern(conn, id),
         PatternCmd::Delete { id } => {
@@ -243,14 +328,18 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
 
             let has_check_update =
                 check_kind.is_some() || check_expr.is_some() || severity.is_some();
-            let validated_check = if check_kind.is_some() || check_expr.is_some() {
-                Some(validate_check(check_kind, check_expr, severity.clone())?)
-            } else if let Some(sev) = &severity {
-                let _ = validate_check(None, None, Some(sev.clone()))?;
-                None
-            } else {
-                None
-            };
+            let (validated_check, standalone_severity) =
+                if check_kind.is_some() || check_expr.is_some() {
+                    (
+                        Some(validate_check(check_kind, check_expr, severity)?),
+                        None,
+                    )
+                } else if let Some(sev) = severity {
+                    let (_, _, sev) = validate_check(None, None, Some(sev))?;
+                    (None, Some(sev))
+                } else {
+                    (None, None)
+                };
 
             let mut sets = Vec::new();
             let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::new();
@@ -296,7 +385,7 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
                 params_vec.push(&ce_str);
                 sets.push("severity = ?");
                 params_vec.push(&sev_str);
-            } else if let Some(sev) = severity {
+            } else if let Some(sev) = standalone_severity {
                 sev_str = sev;
                 sets.push("severity = ?");
                 params_vec.push(&sev_str);
@@ -323,18 +412,28 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
 }
 
 pub(crate) fn parse_pattern_row(row: &rusqlite::Row) -> rusqlite::Result<Pattern> {
-    let tags_str: Option<String> = row.get(4)?;
-    let tags = match tags_str {
-        Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-        None => Value::Null,
+    parse_pattern_row_at(row, Utc::now())
+}
+
+pub(crate) fn parse_pattern_row_at(
+    row: &rusqlite::Row<'_>,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<Pattern> {
+    let tags = match row.get_ref(4)?.as_str_or_null()? {
+        Some(s) => match serde_json::from_str::<Value>(s) {
+            Ok(v) if !v.is_null() => Some(v),
+            _ => None,
+        },
+        None => None,
     };
+    let timestamp: String = row.get(5)?;
     let confidence: f64 = row.get(13)?;
     let last_confirmed_at: Option<String> = row.get(14)?;
-    let timestamp: String = row.get(5)?;
-    let effective_confidence = crate::ops::scoring::effective_confidence(
+    let effective_confidence = crate::ops::scoring::effective_confidence_at(
         confidence,
         last_confirmed_at.as_deref(),
         &timestamp,
+        now,
     );
 
     Ok(Pattern {
@@ -342,7 +441,7 @@ pub(crate) fn parse_pattern_row(row: &rusqlite::Row) -> rusqlite::Result<Pattern
         uuid: row.get(1)?,
         name: row.get(2)?,
         description: row.get(3)?,
-        tags: if tags.is_null() { None } else { Some(tags) },
+        tags,
         timestamp,
         check_kind: row.get(6)?,
         check_expr: row.get(7)?,
@@ -361,11 +460,11 @@ pub(crate) fn parse_pattern_row(row: &rusqlite::Row) -> rusqlite::Result<Pattern
 }
 
 fn get_pattern(conn: &Connection, id: i64) -> Result<Value> {
-    let mut stmt = conn.prepare(
-        "SELECT id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at FROM system_patterns WHERE id = ?",
-    )?;
+    let sql = format!("SELECT {PATTERN_COLS} FROM system_patterns WHERE id = ?");
+    let mut stmt = conn.prepare(&sql)?;
+    let now = Utc::now();
     let mut pattern = stmt
-        .query_row(params![id], parse_pattern_row)
+        .query_row(params![id], |row| parse_pattern_row_at(row, now))
         .optional()?
         .context(format!("pattern {} not found", id))?;
     pattern.pr_urls = crate::ops::pr::pr_urls_for(conn, "system_pattern", id)?;

@@ -1,17 +1,66 @@
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::Value;
 
-pub fn handle(conn: &mut Connection, fix: bool, root: Option<&std::path::Path>) -> Result<Value> {
+use crate::models::{kind_table, FxHashMap, FxHashSet};
+
+fn endpoint_is_dangling(
+    conn: &Connection,
+    cache: &mut FxHashMap<&'static str, FxHashSet<i64>>,
+    item_type: &str,
+    id_str: &str,
+) -> Result<bool> {
+    let Some(table) = kind_table(item_type) else {
+        return Ok(false);
+    };
+    let Ok(item_id) = id_str.parse::<i64>() else {
+        return Ok(true);
+    };
+    let ids = match cache.entry(table) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let mut stmt = conn.prepare(&format!("SELECT id FROM {table}"))?;
+            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+            let mut set = FxHashSet::default();
+            for r in rows {
+                set.insert(r?);
+            }
+            entry.insert(set)
+        }
+    };
+    Ok(!ids.contains(&item_id))
+}
+
+#[inline]
+fn anchor_matches_changed_path(anchor: &str, changed_file: &str) -> bool {
+    let a = anchor.trim_end_matches('/');
+    if a.is_empty() || a == "." {
+        return true;
+    }
+    changed_file == a
+        || (changed_file.starts_with(a) && changed_file.as_bytes().get(a.len()) == Some(&b'/'))
+}
+
+pub fn handle(conn: &mut Connection, fix: bool, root: Option<&Path>) -> Result<Value> {
     let fixed = if fix {
         Some(crate::ops::anchor::normalize_stored_paths(conn, root)?)
     } else {
         None
     };
-    // 1. Audit missing anchor paths
+    // 1. Audit missing anchor paths (excluding soft-archived decisions/patterns)
     let mut missing_anchor_paths = Vec::new();
     if let Some(root) = root {
-        let mut stmt = conn.prepare("SELECT item_type, item_id, path FROM item_anchors")?;
+        let mut stmt = conn.prepare(
+            "SELECT a.item_type, a.item_id, a.path \
+             FROM item_anchors a \
+             LEFT JOIN decisions d ON a.item_type = 'decision' AND d.id = a.item_id \
+             LEFT JOIN system_patterns p ON a.item_type = 'system_pattern' AND p.id = a.item_id \
+             WHERE COALESCE(d.archived, 0) = 0 AND COALESCE(p.archived, 0) = 0",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -31,72 +80,86 @@ pub fn handle(conn: &mut Connection, fix: bool, root: Option<&std::path::Path>) 
         }
     }
 
-    // 2. Audit dangling links
+    // 2. Audit dangling links across all table-backed node kinds (including schema & code)
     let mut dangling_links = Vec::new();
-    let mut stmt = conn.prepare("SELECT id, source_item_type, source_item_id, target_item_type, target_item_id FROM context_links WHERE target_item_type != 'pr' AND origin='manual'")?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-        ))
-    })?;
-    for r in rows {
-        let (id, src_type, src_id_str, tgt_type, tgt_id_str) = r?;
-        let src_id = src_id_str.parse::<i64>().unwrap_or(0);
-        let tgt_id = tgt_id_str.parse::<i64>().unwrap_or(0);
-
-        let mut is_dangling = false;
-        if let Some(src_table) = get_table_name(&src_type) {
-            let exists: bool = conn.query_row(
-                &format!("SELECT count(*) FROM {} WHERE id = ?", src_table),
-                [src_id],
-                |row| row.get::<_, i64>(0).map(|c| c > 0),
-            )?;
-            if !exists {
-                is_dangling = true;
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, source_item_type, source_item_id, target_item_type, target_item_id \
+             FROM context_links \
+             WHERE source_item_type != 'pr' AND target_item_type != 'pr' \
+             ORDER BY id ASC",
+        )?;
+        let link_rows: Vec<(i64, String, String, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut table_ids_cache: FxHashMap<&'static str, FxHashSet<i64>> = FxHashMap::default();
+        for (id, src_type, src_id_str, tgt_type, tgt_id_str) in link_rows {
+            let is_dangling =
+                endpoint_is_dangling(conn, &mut table_ids_cache, &src_type, &src_id_str)?
+                    || endpoint_is_dangling(conn, &mut table_ids_cache, &tgt_type, &tgt_id_str)?;
+            if is_dangling {
+                dangling_links.push(serde_json::json!({
+                    "id": id,
+                    "source": format!("{src_type}:{src_id_str}"),
+                    "target": format!("{tgt_type}:{tgt_id_str}"),
+                }));
             }
-        }
-        if let Some(tgt_table) = get_table_name(&tgt_type) {
-            let exists: bool = conn.query_row(
-                &format!("SELECT count(*) FROM {} WHERE id = ?", tgt_table),
-                [tgt_id],
-                |row| row.get::<_, i64>(0).map(|c| c > 0),
-            )?;
-            if !exists {
-                is_dangling = true;
-            }
-        }
-
-        if is_dangling {
-            dangling_links.push(serde_json::json!({
-                "id": id,
-                "source": format!("{}:{}", src_type, src_id_str),
-                "target": format!("{}:{}", tgt_type, tgt_id_str),
-            }));
         }
     }
 
-    // 3. Audit stale decisions
+    // 3. Audit stale decisions (batch-loaded anchors + per-(repo_root, sha) git diff cache)
     let mut stale_decisions = Vec::new();
     let mut git_status = "ok".to_string();
     let mut skipped_checks: Vec<&'static str> = Vec::new();
 
     if let Some(root) = root {
-        let mut stmt = conn.prepare("SELECT id, summary, commit_sha FROM decisions WHERE status = 'active' AND commit_sha IS NOT NULL")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        for r in rows {
-            let (id, summary, commit_sha) = r?;
-            let anchors = crate::ops::anchor::anchors_for(conn, "decision", id)?;
-            if !anchors.is_empty() {
+        let active_decisions: Vec<(i64, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, summary, commit_sha FROM decisions \
+                 WHERE status = 'active' AND archived = 0 AND commit_sha IS NOT NULL \
+                 ORDER BY id ASC",
+            )?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+
+        if !active_decisions.is_empty() {
+            let decision_ids: Vec<i64> = active_decisions.iter().map(|(id, _, _)| *id).collect();
+            let mut anchor_map =
+                crate::ops::anchor::anchors_for_ids(conn, "decision", &decision_ids)?;
+
+            struct PreparedDecision {
+                id: i64,
+                summary: String,
+                commit_sha: String,
+                repo_root: PathBuf,
+                sub_prefix: Option<String>,
+                rel_anchors: Vec<String>,
+            }
+
+            let mut prepared: Vec<PreparedDecision> = Vec::with_capacity(active_decisions.len());
+            let mut union_anchors_by_key: HashMap<(PathBuf, String), Vec<String>> = HashMap::new();
+            let mut seen_by_key: HashMap<(PathBuf, String), FxHashSet<String>> = HashMap::new();
+
+            for (id, summary, commit_sha) in active_decisions {
+                let anchors = anchor_map.remove(&id).unwrap_or_default();
+                if anchors.is_empty() {
+                    continue;
+                }
                 let first_prefix = crate::ops::graph::louvain::anchor_repo_prefix(&anchors[0]);
                 let sub_root = (!first_prefix.is_empty())
                     .then(|| crate::db::resolve_active_subrepo_root(root, first_prefix));
@@ -104,43 +167,107 @@ pub fn handle(conn: &mut Connection, fix: bool, root: Option<&std::path::Path>) 
                     .iter()
                     .all(|a| crate::ops::graph::louvain::anchor_repo_prefix(a) == first_prefix)
                     && sub_root.as_ref().is_some_and(|sr| sr.join(".git").exists());
-                let res = if let (true, Some(sub_root)) = (is_sub_repo, sub_root) {
-                    let sub_anchors: Vec<String> = anchors
-                        .iter()
-                        .map(|a| {
-                            a.strip_prefix(first_prefix)
-                                .and_then(|r| r.strip_prefix('/'))
-                                .unwrap_or(a)
-                                .to_string()
-                        })
-                        .collect();
-                    crate::ops::git::changed_since(&sub_root, &commit_sha, &sub_anchors).map(
-                        |changed| {
-                            changed
-                                .into_iter()
-                                .map(|c| format!("{first_prefix}/{c}"))
-                                .collect::<Vec<_>>()
-                        },
-                    )
-                } else {
-                    crate::ops::git::changed_since(root, &commit_sha, &anchors)
-                };
-                match res {
-                    Ok(changed) => {
-                        if !changed.is_empty() {
-                            stale_decisions.push(serde_json::json!({
-                                "id": id,
-                                "summary": summary,
-                                "commit_sha": commit_sha,
-                                "changed_paths": changed,
-                            }));
+
+                let (repo_root, sub_prefix, rel_anchors): (PathBuf, Option<String>, Vec<String>) =
+                    match (is_sub_repo, sub_root) {
+                        (true, Some(sr)) => {
+                            let stripped = anchors
+                                .iter()
+                                .map(|a| {
+                                    a.strip_prefix(first_prefix)
+                                        .and_then(|r| r.strip_prefix('/'))
+                                        .unwrap_or(a)
+                                        .to_owned()
+                                })
+                                .collect();
+                            (sr, Some(first_prefix.to_owned()), stripped)
+                        }
+                        _ => (root.to_path_buf(), None, anchors),
+                    };
+
+                let key = (repo_root.clone(), commit_sha.clone());
+                let seen = seen_by_key.entry(key.clone()).or_default();
+                let union_vec = union_anchors_by_key.entry(key).or_default();
+                for a in &rel_anchors {
+                    if seen.insert(a.clone()) {
+                        union_vec.push(a.clone());
+                    }
+                }
+
+                prepared.push(PreparedDecision {
+                    id,
+                    summary,
+                    commit_sha,
+                    repo_root,
+                    sub_prefix,
+                    rel_anchors,
+                });
+            }
+
+            let dot_pathspec = [String::from(".")];
+            let mut diff_cache: HashMap<(PathBuf, String), Vec<String>> =
+                HashMap::with_capacity(union_anchors_by_key.len());
+
+            for dec in prepared {
+                let cache_key = (dec.repo_root, dec.commit_sha);
+                let commit_sha_for_json = cache_key.1.clone();
+                let all_changed = match diff_cache.entry(cache_key) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let union_paths = union_anchors_by_key
+                            .get(entry.key())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&dot_pathspec);
+                        let pathspecs = if union_paths.len() > 512 {
+                            &dot_pathspec[..]
+                        } else {
+                            union_paths
+                        };
+                        match crate::ops::git::changed_since(
+                            &entry.key().0,
+                            &entry.key().1,
+                            pathspecs,
+                        ) {
+                            Ok(files) => entry.insert(files),
+                            Err(_) => {
+                                git_status = "unavailable".to_string();
+                                stale_decisions.clear();
+                                break;
+                            }
                         }
                     }
-                    Err(_) => {
-                        git_status = "unavailable".to_string();
-                        stale_decisions.clear();
-                        break;
+                };
+
+                let mut changed = Vec::new();
+                if let Some(prefix) = dec.sub_prefix.as_deref() {
+                    for f in all_changed.iter() {
+                        if dec
+                            .rel_anchors
+                            .iter()
+                            .any(|a| anchor_matches_changed_path(a, f))
+                        {
+                            changed.push(format!("{prefix}/{f}"));
+                        }
                     }
+                } else {
+                    for f in all_changed.iter() {
+                        if dec
+                            .rel_anchors
+                            .iter()
+                            .any(|a| anchor_matches_changed_path(a, f))
+                        {
+                            changed.push(f.clone());
+                        }
+                    }
+                }
+
+                if !changed.is_empty() {
+                    stale_decisions.push(serde_json::json!({
+                        "id": dec.id,
+                        "summary": dec.summary,
+                        "commit_sha": commit_sha_for_json,
+                        "changed_paths": changed,
+                    }));
                 }
             }
         }
@@ -148,11 +275,11 @@ pub fn handle(conn: &mut Connection, fix: bool, root: Option<&std::path::Path>) 
         skipped_checks.push("stale_decisions: no workspace");
     }
 
-    // 4. Audit unlinked decisions
+    // 4. Audit unlinked decisions (excluding soft-archived)
     let mut unlinked_decisions = Vec::new();
     let mut stmt = conn.prepare(
         "SELECT id, summary FROM decisions \
-         WHERE status = 'active' AND commit_sha IS NOT NULL \
+         WHERE status = 'active' AND archived = 0 AND commit_sha IS NOT NULL \
          AND NOT EXISTS (\
              SELECT 1 FROM context_links \
              WHERE source_item_type = 'decision' AND source_item_id = CAST(decisions.id AS TEXT) \
@@ -216,7 +343,7 @@ pub fn handle(conn: &mut Connection, fix: bool, root: Option<&std::path::Path>) 
                AND EXISTS (SELECT 1 FROM context_links l \
                            WHERE l.relationship_type = 'derived_from' \
                              AND l.source_item_type = 'system_pattern' \
-                             AND l.source_item_id = p.id) \
+                             AND l.source_item_id = CAST(p.id AS TEXT)) \
                AND (p.last_confirmed_at IS NULL \
                     OR julianday('now') - julianday(p.last_confirmed_at) > 180) \
              ORDER BY p.id ASC",
@@ -343,14 +470,4 @@ pub fn handle(conn: &mut Connection, fix: bool, root: Option<&std::path::Path>) 
         out["fixed"] = fixed_report;
     }
     Ok(out)
-}
-
-fn get_table_name(item_type: &str) -> Option<&'static str> {
-    match item_type {
-        "decision" => Some("decisions"),
-        "progress_entry" => Some("progress_entries"),
-        "system_pattern" => Some("system_patterns"),
-        "custom_data" => Some("custom_data"),
-        _ => None,
-    }
 }

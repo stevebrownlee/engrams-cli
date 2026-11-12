@@ -156,26 +156,43 @@ fn launch_browser(path: &Path) -> bool {
 }
 
 pub fn handle(conn: &Connection, topic: Option<ReportTopic>, limit: i64) -> Result<Value> {
-    let active_context = query_context_doc(conn, "active_context")?;
-    let progress = query_progress(conn, limit)?;
-    let decisions = query_decisions(conn, limit, false)?;
-    let patterns = query_patterns(conn, limit)?;
-    let links = query_links(conn, limit)?;
     match topic {
-        None => Ok(serde_json::json!({
-            "active_context": active_context,
-            "progress": progress,
-            "decisions": decisions,
-            "patterns": patterns,
-            "links": links,
-        })),
-        Some(ReportTopic::Context) => Ok(serde_json::to_value(active_context)?),
-        Some(ReportTopic::Progress) => Ok(serde_json::to_value(progress)?),
-        Some(ReportTopic::Decisions) => Ok(serde_json::to_value(decisions)?),
-        Some(ReportTopic::Patterns) => Ok(serde_json::to_value(patterns)?),
-        Some(ReportTopic::Links) => Ok(serde_json::to_value(links)?),
+        None => {
+            let active_context = query_context_doc(conn, "active_context")?;
+            let progress = query_progress(conn, limit)?;
+            let decisions = query_decisions(conn, limit, false)?;
+            let patterns = query_patterns(conn, limit)?;
+            let links = query_links(conn, limit)?;
+            Ok(serde_json::json!({
+                "active_context": active_context,
+                "progress": progress,
+                "decisions": decisions,
+                "patterns": patterns,
+                "links": links,
+            }))
+        }
+        Some(ReportTopic::Context) => Ok(serde_json::to_value(query_context_doc(
+            conn,
+            "active_context",
+        )?)?),
+        Some(ReportTopic::Progress) => Ok(serde_json::to_value(query_progress(conn, limit)?)?),
+        Some(ReportTopic::Decisions) => {
+            Ok(serde_json::to_value(query_decisions(conn, limit, false)?)?)
+        }
+        Some(ReportTopic::Patterns) => Ok(serde_json::to_value(query_patterns(conn, limit)?)?),
+        Some(ReportTopic::Links) => Ok(serde_json::to_value(query_links(conn, limit)?)?),
     }
 }
+
+#[inline]
+fn limit_capacity(limit: i64) -> usize {
+    if limit > 0 {
+        limit as usize
+    } else {
+        32
+    }
+}
+
 pub(crate) fn query_context_doc(conn: &Connection, table: &str) -> Result<Option<ContextDoc>> {
     // active_context now lives in the name-keyed active_contexts table;
     // the singleton report view reads the 'default' track.
@@ -213,7 +230,7 @@ pub(crate) fn query_progress(conn: &Connection, limit: i64) -> Result<Vec<Progre
             commit_sha: row.get(5)?,
         })
     })?;
-    let mut progress = Vec::with_capacity(limit.max(0) as usize);
+    let mut progress = Vec::with_capacity(limit_capacity(limit));
     for r in rows {
         progress.push(r?);
     }
@@ -235,33 +252,8 @@ pub(crate) fn query_decisions(
         crate::models::DECISION_COLS
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![limit], |row| {
-        let tags_str: Option<String> = row.get("tags")?;
-        let tags = match tags_str {
-            Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-            None => Value::Null,
-        };
-        Ok(Decision {
-            id: row.get("id")?,
-            uuid: row.get("uuid")?,
-            summary: row.get("summary")?,
-            rationale: row.get("rationale")?,
-            implementation_details: row.get("implementation_details")?,
-            tags: if tags.is_null() { None } else { Some(tags) },
-            timestamp: row.get("timestamp")?,
-            status: row.get("status")?,
-            commit_sha: row.get("commit_sha")?,
-            pr_urls: Vec::new(),
-            anchors: Vec::new(),
-            importance: row.get("importance")?,
-            access_count: row.get("access_count")?,
-            last_accessed_at: row.get("last_accessed_at")?,
-            archived: row.get("archived")?,
-            contract: row.get("contract")?,
-            score: None,
-        })
-    })?;
-    let mut decisions = Vec::with_capacity(limit.max(0) as usize);
+    let rows = stmt.query_map(params![limit], Decision::from_row)?;
+    let mut decisions = Vec::with_capacity(limit_capacity(limit));
     for r in rows {
         decisions.push(r?);
     }
@@ -269,40 +261,16 @@ pub(crate) fn query_decisions(
 }
 
 pub(crate) fn query_patterns(conn: &Connection, limit: i64) -> Result<Vec<Pattern>> {
-    let mut stmt = conn.prepare("SELECT id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at FROM system_patterns WHERE archived = 0 ORDER BY id DESC LIMIT ?")?;
+    let sql = format!(
+        "SELECT {} FROM system_patterns WHERE archived = 0 ORDER BY id DESC LIMIT ?",
+        crate::ops::pattern::PATTERN_COLS
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let now = Utc::now();
     let rows = stmt.query_map(params![limit], |row| {
-        let tags_str: Option<String> = row.get(4)?;
-        let tags = match tags_str {
-            Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-            None => Value::Null,
-        };
-        Ok(Pattern {
-            id: row.get(0)?,
-            uuid: row.get(1)?,
-            name: row.get(2)?,
-            description: row.get(3)?,
-            tags: if tags.is_null() { None } else { Some(tags) },
-            timestamp: row.get(5)?,
-            check_kind: row.get(6)?,
-            check_expr: row.get(7)?,
-            severity: row.get(8)?,
-            pr_urls: Vec::new(),
-            anchors: Vec::new(),
-            importance: row.get(9)?,
-            access_count: row.get(10)?,
-            last_accessed_at: row.get(11)?,
-            archived: row.get(12)?,
-            confidence: row.get(13)?,
-            effective_confidence: crate::ops::scoring::effective_confidence(
-                row.get::<_, f64>(13)?,
-                row.get::<_, Option<String>>(14)?.as_deref(),
-                &row.get::<_, String>(5)?,
-            ),
-            last_confirmed_at: row.get(14)?,
-            score: None,
-        })
+        crate::ops::pattern::parse_pattern_row_at(row, now)
     })?;
-    let mut patterns = Vec::with_capacity(limit.max(0) as usize);
+    let mut patterns = Vec::with_capacity(limit_capacity(limit));
     for r in rows {
         patterns.push(r?);
     }
@@ -326,7 +294,7 @@ fn query_links(conn: &Connection, limit: i64) -> Result<Vec<Link>> {
             direction: None,
         })
     })?;
-    let mut links = Vec::with_capacity(limit.max(0) as usize);
+    let mut links = Vec::with_capacity(limit_capacity(limit));
     for r in rows {
         links.push(r?);
     }
