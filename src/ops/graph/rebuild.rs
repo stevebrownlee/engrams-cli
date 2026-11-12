@@ -440,11 +440,15 @@ pub fn rebuild(conn: &mut Connection, opts: &RebuildOpts, root: Option<&Path>) -
     )?;
 
     let summary = crate::ops::graph::model::summary(&tx)?;
+    // Stamp `last_rebuild_at` after all sources finish (including `CoChangeSource`
+    // git log + `code::upsert_file`) so crossing a 1-second wall-clock boundary
+    // during rebuild never leaves `code_nodes.last_seen > last_rebuild_at`.
+    let rebuild_finished_at = now().max(ts);
     tx.execute(
         "INSERT INTO graph_meta (id, last_rebuild_at, summary_json) VALUES (1, ?1, ?2) \
          ON CONFLICT(id) DO UPDATE SET last_rebuild_at = excluded.last_rebuild_at, \
          summary_json = excluded.summary_json",
-        params![ts, summary.to_string()],
+        params![rebuild_finished_at, summary.to_string()],
     )?;
     tx.commit()?;
 

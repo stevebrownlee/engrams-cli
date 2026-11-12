@@ -895,6 +895,7 @@ pub fn member_anchors(conn: &Connection, schema_id: i64) -> Result<Vec<String>> 
           AND l.target_item_type = 'schema' AND l.target_item_id = ?1 \
           AND l.source_item_type = a.item_type \
           AND a.item_id = CAST(l.source_item_id AS INTEGER) \
+          AND l.source_item_id = CAST(a.item_id AS TEXT) \
          ORDER BY a.path",
     )?;
     let rows = stmt.query_map([schema_id], |r| r.get::<_, String>(0))?;
@@ -954,6 +955,7 @@ pub fn active_for_members(conn: &Connection, members: &[(String, i64)]) -> Resul
           AND l.target_item_type = 'schema' AND l.target_item_id = s.id \
          LEFT JOIN item_anchors a ON a.item_type = l.source_item_type \
           AND a.item_id = CAST(l.source_item_id AS INTEGER) \
+          AND l.source_item_id = CAST(a.item_id AS TEXT) \
          WHERE s.status = 'active' AND ({}) \
          GROUP BY s.id ORDER BY s.id",
         conditions.join(" OR ")
@@ -1392,6 +1394,7 @@ mod tests {
               AND l.target_item_type = 'schema' AND l.target_item_id = '1' \
               AND l.source_item_type = a.item_type \
               AND a.item_id = CAST(l.source_item_id AS INTEGER) \
+              AND l.source_item_id = CAST(a.item_id AS TEXT) \
              ORDER BY a.path",
         );
         assert!(
@@ -1415,6 +1418,7 @@ mod tests {
               AND l.target_item_type = 'schema' AND l.target_item_id = s.id \
              LEFT JOIN item_anchors a ON a.item_type = l.source_item_type \
               AND a.item_id = CAST(l.source_item_id AS INTEGER) \
+              AND l.source_item_id = CAST(a.item_id AS TEXT) \
              WHERE s.status = 'active' AND (l.source_item_type = 'decision' AND l.source_item_id = '1') \
              GROUP BY s.id ORDER BY s.id",
         );

@@ -48,6 +48,7 @@ pub fn dispatch(
         }
         Command::Migrate => {
             crate::db::run_migrations(conn)?;
+            crate::db::validate_version(conn, false)?;
             Ok(json!({
                 "status": "success",
                 "version": crate::db::LATEST_VERSION,

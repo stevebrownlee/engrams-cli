@@ -533,7 +533,7 @@ fn cached_graph_summary(conn: &Connection) -> Option<Value> {
         return None;
     }
 
-    let (max_write, link_count, base_nodes): (Option<String>, i64, i64) = conn
+    let (max_write, link_count, expected_nodes): (Option<String>, i64, i64) = conn
         .query_row(
             "SELECT \
                 (SELECT MAX(ts) FROM (\
@@ -552,7 +552,14 @@ fn cached_graph_summary(conn: &Connection) -> Option<Value> {
                   + (SELECT COUNT(*) FROM progress_entries) \
                   + (SELECT COUNT(*) FROM custom_data) \
                   + (SELECT COUNT(*) FROM code_nodes) \
-                  + (SELECT COUNT(*) FROM schemas)",
+                  + (SELECT COUNT(*) FROM schemas) \
+                  + (SELECT COUNT(*) FROM (\
+                        SELECT source_item_type, source_item_id FROM context_links \
+                        WHERE source_item_type NOT IN ('decision', 'system_pattern', 'progress_entry', 'custom_data', 'code', 'schema') \
+                        UNION \
+                        SELECT target_item_type, target_item_id FROM context_links \
+                        WHERE target_item_type NOT IN ('decision', 'system_pattern', 'progress_entry', 'custom_data', 'code', 'schema')\
+                    ))",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -565,10 +572,7 @@ fn cached_graph_summary(conn: &Connection) -> Option<Value> {
     }
     let cached_edges = obj.get("edges")?.as_i64()?;
     let cached_nodes = obj.get("nodes")?.as_i64()?;
-    if cached_edges != link_count || cached_nodes < base_nodes {
-        return None;
-    }
-    if link_count == 0 && cached_nodes != base_nodes {
+    if cached_edges != link_count || cached_nodes != expected_nodes {
         return None;
     }
     Some(summary)

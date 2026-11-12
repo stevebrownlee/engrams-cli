@@ -18,17 +18,19 @@ fn now() -> String {
 /// Validate the check triple at write time (S2 / R6) and resolve defaults.
 /// Returns `(check_kind, check_expr, severity)` as stored.
 fn validate_check(
-    check_kind: Option<String>,
-    check_expr: Option<String>,
-    severity: Option<String>,
+    check_kind: Option<&str>,
+    check_expr: Option<&str>,
+    severity: Option<&str>,
 ) -> Result<(Option<String>, Option<String>, String)> {
-    let severity = severity.unwrap_or_else(|| "warn".to_string());
-    match severity.as_str() {
-        "info" | "warn" | "error" => {}
-        other => anyhow::bail!("invalid severity '{}': must be info, warn, or error", other),
-    }
+    let severity = match severity {
+        Some(s @ ("info" | "warn" | "error")) => s.to_string(),
+        Some(other) => {
+            anyhow::bail!("invalid severity '{}': must be info, warn, or error", other)
+        }
+        None => "warn".to_string(),
+    };
 
-    match (check_kind.as_deref(), check_expr.as_deref()) {
+    match (check_kind, check_expr) {
         (None, None) => Ok((None, None, severity)),
         (Some(k), Some(e)) => match k {
             "regex" => {
@@ -75,7 +77,11 @@ pub(crate) fn insert_in_batch(
         check_expr,
         severity,
     } = input;
-    let (check_kind, check_expr, severity) = validate_check(check_kind, check_expr, severity)?;
+    let (check_kind, check_expr, severity) = validate_check(
+        check_kind.as_deref(),
+        check_expr.as_deref(),
+        severity.as_deref(),
+    )?;
 
     let uuid = Uuid::new_v4().to_string();
     let timestamp = now();
@@ -133,8 +139,11 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
             }
 
             let has_check = check_kind.is_some();
-            let (check_kind, check_expr, severity) =
-                validate_check(check_kind, check_expr, severity)?;
+            let (check_kind, check_expr, severity) = validate_check(
+                check_kind.as_deref(),
+                check_expr.as_deref(),
+                severity.as_deref(),
+            )?;
 
             let uuid = Uuid::new_v4().to_string();
             let timestamp = now();
@@ -331,10 +340,14 @@ pub fn handle(conn: &Connection, cmd: PatternCmd, ws: &crate::db::Workspace) -> 
             let (validated_check, standalone_severity) =
                 if check_kind.is_some() || check_expr.is_some() {
                     (
-                        Some(validate_check(check_kind, check_expr, severity)?),
+                        Some(validate_check(
+                            check_kind.as_deref(),
+                            check_expr.as_deref(),
+                            severity.as_deref(),
+                        )?),
                         None,
                     )
-                } else if let Some(sev) = severity {
+                } else if let Some(sev) = severity.as_deref() {
                     let (_, _, sev) = validate_check(None, None, Some(sev))?;
                     (None, Some(sev))
                 } else {

@@ -53,14 +53,14 @@ fn run() -> Result<()> {
         }
     }
 
-    // We open (and create) the db for all commands.
-    let mut conn = db::open(&ws.db_path)?;
+    let is_migrate_or_init = matches!(cli.command, cli::Command::Migrate | cli::Command::Init);
+    // Open (creating if needed) and validate schema version in a single PRAGMA read.
+    let mut conn = db::open_and_validate(&ws.db_path, is_migrate_or_init)?;
     // Skip UpdateChecker on machine hook subcommands so pre-edit/pre-commit hooks
     // never stat/parse release_cache.json or spawn background GitHub TLS threads.
     let checker =
         (!should_skip_update_check(&cli.command)).then(|| release::UpdateChecker::new(&ws.db_path));
 
-    let is_migrate_or_init = matches!(cli.command, cli::Command::Migrate | cli::Command::Init);
     let is_check = matches!(cli.command, cli::Command::Check { .. });
     let is_single_item_get = matches!(
         &cli.command,
@@ -74,7 +74,6 @@ fn run() -> Result<()> {
             cmd: cli::SchemaCmd::Show { .. }
         }
     );
-    db::validate_version(&conn, is_migrate_or_init)?;
 
     let mut result = ops::dispatch(&mut conn, cli.command, &ws, !db_existed)?;
 

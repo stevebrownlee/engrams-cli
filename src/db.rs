@@ -7,11 +7,6 @@ use std::sync::OnceLock;
 
 pub const LATEST_VERSION: i32 = 17;
 
-thread_local! {
-    static LAST_OPENED_VERSION: std::cell::RefCell<Option<(String, i32)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 pub fn get_user_version(conn: &Connection) -> Result<i32> {
     let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     Ok(version)
@@ -19,7 +14,6 @@ pub fn get_user_version(conn: &Connection) -> Result<i32> {
 
 pub fn set_user_version(conn: &Connection, version: i32) -> Result<()> {
     conn.pragma_update(None, "user_version", version)?;
-    LAST_OPENED_VERSION.with(|slot| *slot.borrow_mut() = None);
     Ok(())
 }
 
@@ -32,12 +26,7 @@ pub fn has_tables(conn: &Connection) -> Result<bool> {
     Ok(exists)
 }
 
-pub fn validate_version(conn: &Connection, is_migrate_or_init: bool) -> Result<()> {
-    let cached = LAST_OPENED_VERSION.with(|slot| slot.borrow_mut().take());
-    let user_ver = match (cached, conn.path()) {
-        (Some((cached_path, ver)), Some(cur_path)) if cached_path == cur_path => ver,
-        _ => get_user_version(conn)?,
-    };
+fn check_version_num(user_ver: i32, is_migrate_or_init: bool) -> Result<()> {
     if user_ver < LATEST_VERSION {
         if !is_migrate_or_init {
             anyhow::bail!(
@@ -54,6 +43,10 @@ pub fn validate_version(conn: &Connection, is_migrate_or_init: bool) -> Result<(
         );
     }
     Ok(())
+}
+
+pub fn validate_version(conn: &Connection, is_migrate_or_init: bool) -> Result<()> {
+    check_version_num(get_user_version(conn)?, is_migrate_or_init)
 }
 
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
@@ -410,17 +403,17 @@ pub fn workspace_root_from_db(db_path: &Path) -> Option<PathBuf> {
     Some(root.to_path_buf())
 }
 
-pub fn open(db_path: &Path) -> Result<Connection> {
+fn open_with_version(db_path: &Path) -> Result<(Connection, i32)> {
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
     let conn = Connection::open(db_path)?;
     conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA foreign_keys = ON;
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;
          PRAGMA cache_size = -8000;",
     )?;
@@ -448,12 +441,17 @@ pub fn open(db_path: &Path) -> Result<Connection> {
         }
     }
 
-    if let Some(p) = conn.path().filter(|p| !p.is_empty()) {
-        LAST_OPENED_VERSION.with(|slot| {
-            *slot.borrow_mut() = Some((p.to_owned(), user_ver));
-        });
-    }
+    Ok((conn, user_ver))
+}
 
+#[cfg_attr(not(test), allow(dead_code))] // direct open seam; CLI entry uses open_and_validate
+pub fn open(db_path: &Path) -> Result<Connection> {
+    open_with_version(db_path).map(|(conn, _)| conn)
+}
+
+pub fn open_and_validate(db_path: &Path, is_migrate_or_init: bool) -> Result<Connection> {
+    let (conn, user_ver) = open_with_version(db_path)?;
+    check_version_num(user_ver, is_migrate_or_init)?;
     Ok(conn)
 }
 
@@ -697,5 +695,41 @@ mod tests {
             assert!(!has_tables(&conn).unwrap());
             validate_version(&conn, false).unwrap();
         }
+    }
+
+    #[test]
+    fn test_open_run_migrations_then_validate_version_succeeds_on_pre_v17_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v16.db");
+
+        // Seed a file-backed v16 database on disk.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(crate::schema::SCHEMA).unwrap();
+            conn.execute_batch(
+                "DROP TABLE schema_prompt_notices;
+                 ALTER TABLE schema_proposals DROP COLUMN lens;
+                 ALTER TABLE schema_candidates ADD COLUMN notified_at TEXT;
+                 PRAGMA user_version = 16;",
+            )
+            .unwrap();
+        }
+
+        // Non-migrate open_and_validate must reject v16 cleanly.
+        let err = open_and_validate(&db_path, false).unwrap_err().to_string();
+        assert!(err.contains("version 16"), "unexpected error: {err}");
+
+        // Direct open -> run_migrations -> validate_version on the same thread
+        // must observe the newly migrated v17 version with zero stale cache state.
+        let mut conn = open(&db_path).unwrap();
+        assert!(validate_version(&conn, false).is_err());
+        validate_version(&conn, true).unwrap();
+        run_migrations(&mut conn).unwrap();
+        validate_version(&conn, false).unwrap();
+        drop(conn);
+
+        // Subsequent open_and_validate(false) on the same path succeeds.
+        let conn2 = open_and_validate(&db_path, false).unwrap();
+        assert_eq!(get_user_version(&conn2).unwrap(), LATEST_VERSION);
     }
 }

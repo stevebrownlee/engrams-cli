@@ -324,22 +324,30 @@ fn scan_regex_matches(
     content: &str,
     violations: &mut Vec<Value>,
 ) {
-    let mut matched_line = false;
+    let mut hit_lines: Vec<usize> = Vec::new();
     for (i, line) in content.lines().enumerate() {
         if re.is_match(line) {
-            matched_line = true;
-            violations.push(violation(pattern, rel, i + 1));
+            hit_lines.push(i + 1);
         }
     }
-    if !matched_line {
-        let mut last_line = None;
-        for m in re.find_iter(content) {
-            let line = 1 + content[..m.start()].bytes().filter(|&b| b == b'\n').count();
-            if last_line != Some(line) {
-                last_line = Some(line);
-                violations.push(violation(pattern, rel, line));
-            }
+    // Always check whole-file matches spanning `\n` as well so a single-line hit
+    // earlier in the file never masks a multiline violation of the same pattern.
+    let mut cur_byte = 0;
+    let mut cur_line = 1;
+    for m in re.find_iter(content) {
+        if m.as_str().as_bytes().contains(&b'\n') {
+            cur_line += content[cur_byte..m.start()]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count();
+            cur_byte = m.start();
+            hit_lines.push(cur_line);
         }
+    }
+    hit_lines.sort_unstable();
+    hit_lines.dedup();
+    for line in hit_lines {
+        violations.push(violation(pattern, rel, line));
     }
 }
 
@@ -360,6 +368,7 @@ fn run_ast_batch(
         for (idx, &(abs, _)) in chunk.iter().enumerate() {
             path_map.insert(abs, idx);
         }
+        let canon_map: OnceCell<FxHashMap<PathBuf, usize>> = OnceCell::new();
 
         let mut cmd = Command::new("sg");
         cmd.args(["run", "-p", expr, "-l", lang, "--json=stream"]);
@@ -378,7 +387,7 @@ fn run_ast_batch(
         if trimmed.starts_with(b"[") {
             let parsed: Vec<Value> = serde_json::from_slice(trimmed).unwrap_or_default();
             for m in &parsed {
-                if let Some(hit) = extract_ast_hit(m, chunk, &path_map) {
+                if let Some(hit) = extract_ast_hit(m, chunk, &path_map, &canon_map) {
                     batch_hits.push(hit);
                 }
             }
@@ -389,7 +398,7 @@ fn run_ast_batch(
                     continue;
                 }
                 if let Ok(m) = serde_json::from_slice::<Value>(line_bytes) {
-                    if let Some(hit) = extract_ast_hit(&m, chunk, &path_map) {
+                    if let Some(hit) = extract_ast_hit(&m, chunk, &path_map, &canon_map) {
                         batch_hits.push(hit);
                     }
                 }
@@ -408,6 +417,7 @@ fn extract_ast_hit(
     m: &Value,
     chunk: &[(&Path, &str)],
     path_map: &FxHashMap<&Path, usize>,
+    canon_map: &OnceCell<FxHashMap<PathBuf, usize>>,
 ) -> Option<(usize, usize)> {
     let line = m
         .get("range")
@@ -418,29 +428,62 @@ fn extract_ast_hit(
         .unwrap_or(1);
 
     if let Some(file_str) = m.get("file").and_then(|f| f.as_str()) {
-        let reported_path = Path::new(file_str);
-        if let Some(&idx) = path_map.get(reported_path) {
-            return Some((idx, line));
-        }
-        if chunk.len() == 1 {
-            return Some((0, line));
-        }
-        for (idx, &(_, rel)) in chunk.iter().enumerate() {
-            if file_str == rel || reported_path.ends_with(rel) {
-                return Some((idx, line));
-            }
-        }
-        if let Ok(reported_canon) = fs::canonicalize(reported_path) {
-            for (idx, &(abs, _)) in chunk.iter().enumerate() {
-                if fs::canonicalize(abs).ok().as_ref() == Some(&reported_canon) {
-                    return Some((idx, line));
-                }
-            }
-        }
-        return None;
+        return resolve_ast_chunk_idx(file_str, chunk, path_map, canon_map).map(|idx| (idx, line));
     }
 
     (chunk.len() == 1).then_some((0, line))
+}
+
+fn resolve_ast_chunk_idx(
+    file_str: &str,
+    chunk: &[(&Path, &str)],
+    path_map: &FxHashMap<&Path, usize>,
+    canon_map: &OnceCell<FxHashMap<PathBuf, usize>>,
+) -> Option<usize> {
+    let reported_path = Path::new(file_str);
+
+    // 1. Exact lookup against the literal `abs` path passed to `sg`.
+    if let Some(&idx) = path_map.get(reported_path) {
+        return Some(idx);
+    }
+
+    // 2. Exact relative path match (e.g. `src/ops/mod.rs` or `./src/ops/mod.rs`).
+    let stripped = reported_path.strip_prefix(".").unwrap_or(reported_path);
+    for (idx, &(_, rel)) in chunk.iter().enumerate() {
+        if stripped == Path::new(rel) {
+            return Some(idx);
+        }
+    }
+
+    // 3. Lazily initialized per-chunk canonical path map (resolves macOS `/var`
+    //    vs `/private/var` or symlinked workspace directories unambiguously).
+    if let Ok(reported_canon) = fs::canonicalize(reported_path) {
+        let cmap = canon_map.get_or_init(|| {
+            let mut map = FxHashMap::with_capacity_and_hasher(chunk.len(), Default::default());
+            for (idx, &(abs, _)) in chunk.iter().enumerate() {
+                if let Ok(c) = fs::canonicalize(abs) {
+                    map.insert(c, idx);
+                }
+            }
+            map
+        });
+        if let Some(&idx) = cmap.get(&reported_canon) {
+            return Some(idx);
+        }
+    }
+
+    // 4. Last-resort suffix match picking the longest matching `rel` so
+    //    `src/ops/mod.rs` wins over root `mod.rs`.
+    if let Some((idx, _)) = chunk
+        .iter()
+        .enumerate()
+        .filter(|(_, &(_, rel))| !rel.is_empty() && reported_path.ends_with(rel))
+        .max_by_key(|(_, &(_, rel))| rel.len())
+    {
+        return Some(idx);
+    }
+
+    (chunk.len() == 1).then_some(0)
 }
 
 #[inline]
@@ -536,5 +579,66 @@ mod tests {
         assert!(in_scope("tests/policy.rs", &anchors));
         assert!(!in_scope("src/ops_extra/foo.rs", &anchors));
         assert!(!in_scope("docs/index.md", &anchors));
+    }
+
+    #[test]
+    fn resolve_ast_chunk_idx_prefers_canonical_and_longest_rel_over_root_mod_rs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_ws = tmp.path().join("real_ws");
+        fs::create_dir_all(real_ws.join("src/ops")).unwrap();
+        fs::write(real_ws.join("mod.rs"), "pub fn root() {}\n").unwrap();
+        fs::write(real_ws.join("src/ops/mod.rs"), "pub fn nested() {}\n").unwrap();
+
+        #[cfg(unix)]
+        let link_ws = {
+            let p = tmp.path().join("link_ws");
+            std::os::unix::fs::symlink(&real_ws, &p).unwrap();
+            p
+        };
+        #[cfg(not(unix))]
+        let link_ws = real_ws.clone();
+
+        let abs_root = link_ws.join("mod.rs");
+        let abs_nested = link_ws.join("src/ops/mod.rs");
+        // Sorted lexicographically just like `collect_files`'s BTreeMap: `"mod.rs"` comes first!
+        let chunk: Vec<(&Path, &str)> = vec![
+            (abs_root.as_path(), "mod.rs"),
+            (abs_nested.as_path(), "src/ops/mod.rs"),
+        ];
+        let mut path_map: FxHashMap<&Path, usize> = FxHashMap::default();
+        for (i, &(abs, _)) in chunk.iter().enumerate() {
+            path_map.insert(abs, i);
+        }
+        let canon_map: OnceCell<FxHashMap<PathBuf, usize>> = OnceCell::new();
+
+        // 1. Canonical physical path (simulating `/private/var/...` vs `/var/...`) resolves to index 1.
+        let canon_nested = fs::canonicalize(real_ws.join("src/ops/mod.rs")).unwrap();
+        assert_eq!(
+            resolve_ast_chunk_idx(
+                canon_nested.to_str().unwrap(),
+                &chunk,
+                &path_map,
+                &canon_map
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_ast_chunk_idx("./src/ops/mod.rs", &chunk, &path_map, &canon_map),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_ast_chunk_idx("./mod.rs", &chunk, &path_map, &canon_map),
+            Some(0)
+        );
+        // 4. Nonexistent path fallback still picks longest `rel` (`src/ops/mod.rs` -> 1, not `mod.rs` -> 0).
+        assert_eq!(
+            resolve_ast_chunk_idx(
+                "/nonexistent/prefix/src/ops/mod.rs",
+                &chunk,
+                &path_map,
+                &canon_map
+            ),
+            Some(1)
+        );
     }
 }
