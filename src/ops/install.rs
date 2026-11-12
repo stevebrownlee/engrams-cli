@@ -33,9 +33,12 @@ pub fn handle(
     // Always install into the canonical workspace rule dir — install is the
     // standard setup path, so it deliberately ignores any `--out` style knob.
     let dir = rules::resolve_rules_dir(None, root)?;
-    let summary = rules::export::regenerate(conn, &dir)?;
+    let mut summary = rules::export::regenerate(conn, &dir)?;
 
-    let written = summary.get("written").cloned().unwrap_or_else(|| json!([]));
+    let written = summary
+        .get_mut("written")
+        .map(std::mem::take)
+        .unwrap_or_else(|| json!([]));
     let count = summary.get("rules").and_then(|v| v.as_i64()).unwrap_or(0);
 
     let guidance = if count == 0 {
@@ -86,32 +89,23 @@ pub fn handle(
 /// Write a git pre-commit hook that runs `engrams check --staged`.
 /// Returns the path to the installed hook. Errors if no git repo is found.
 fn write_pre_commit_hook(db_path: &Path, workspace_root: &Path) -> Result<std::path::PathBuf> {
-    // Resolve the engrams binary path (use the built binary if it exists,
-    // otherwise fall back to `engrams` on PATH).
-    let engrams_bin = {
-        let local = workspace_root.join("target/debug/engrams");
-        if local.exists() {
-            local.display().to_string()
-        } else {
-            let release = workspace_root.join("target/release/engrams");
-            if release.exists() {
-                release.display().to_string()
-            } else {
-                "engrams".to_string()
-            }
-        }
-    };
-
-    // Resolve the DB path for the hook (absolute and relative render the same).
+    let root_arg = workspace_root.display().to_string();
     let db_arg = db_path.display().to_string();
 
     let hook_content = format!(
-"#!/bin/sh
+        "#!/bin/sh
 # engrams pre-commit hook: runs stored pattern checks against staged files.
 # Installed by `engrams install --harness omp --hooks`.
 # Remove this file to uninstall.
 
-engrams=\"{engrams_bin}\"
+ROOT=\"{root_arg}\"
+if [ -x \"$ROOT/target/release/engrams\" ] && [ ! \"$ROOT/target/debug/engrams\" -nt \"$ROOT/target/release/engrams\" ]; then
+  engrams=\"$ROOT/target/release/engrams\"
+elif [ -x \"$ROOT/target/debug/engrams\" ]; then
+  engrams=\"$ROOT/target/debug/engrams\"
+else
+  engrams=\"engrams\"
+fi
 
 # Fast-path: skip if no staged files
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
@@ -148,9 +142,7 @@ if [ $? -ne 0 ]; then
 fi
 
 exit 0
-",
-        engrams_bin = engrams_bin,
-        db_arg = db_arg,
+"
     );
 
     let repo_root = std::path::PathBuf::from(crate::ops::git::toplevel(workspace_root)?);

@@ -272,11 +272,27 @@ export function resolveFilePath(
   return null;
 }
 
-function findEngramsBinary(workspaceDir: string): string {
-  const debug = join(workspaceDir, "target", "debug", "engrams");
-  if (existsSync(debug)) return debug;
+/**
+ * Prefer `target/release/engrams` unless `target/debug/engrams` was rebuilt
+ * more recently, avoiding unoptimized debug runs while preventing stale-release
+ * regressions during local development.
+ */
+export function findEngramsBinary(workspaceDir: string): string {
   const release = join(workspaceDir, "target", "release", "engrams");
-  if (existsSync(release)) return release;
+  const debug = join(workspaceDir, "target", "debug", "engrams");
+  const hasRelease = existsSync(release);
+  const hasDebug = existsSync(debug);
+  if (hasRelease && hasDebug) {
+    try {
+      const releaseStat = statSync(release);
+      const debugStat = statSync(debug);
+      return releaseStat.mtimeMs >= debugStat.mtimeMs ? release : debug;
+    } catch {
+      return release;
+    }
+  }
+  if (hasRelease) return release;
+  if (hasDebug) return debug;
   return "engrams";
 }
 
