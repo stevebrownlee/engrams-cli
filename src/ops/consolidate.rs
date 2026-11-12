@@ -18,10 +18,12 @@
 
 use anyhow::Result;
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use uuid::Uuid;
+
+use crate::models::{FxHashMap, FxHashSet};
 
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -128,13 +130,13 @@ pub fn handle(
     // 3. Anchor clusters (S9): paths with enough distinct entries spanning
     //    enough distinct calendar days. Evidence already claimed by an
     //    existing consolidated pattern is not re-proposed.
-    let taken: HashSet<i64> = existing
+    let taken: FxHashSet<i64> = existing
         .iter()
         .flat_map(|e| e.evidence.iter().copied())
         .collect();
     let mut candidates: Vec<Candidate> = Vec::new();
-    let mut used_names: HashSet<String> = {
-        let mut names = HashSet::new();
+    let mut used_names: FxHashSet<String> = {
+        let mut names = FxHashSet::default();
         let mut stmt = conn.prepare("SELECT name FROM system_patterns")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         for r in rows {
@@ -160,15 +162,15 @@ pub fn handle(
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
+        let mut detail_stmt = conn.prepare(&format!(
+            "SELECT pe.id, pe.timestamp, pe.description \
+             FROM progress_entries pe \
+             JOIN item_anchors ia ON ia.item_type = 'progress_entry' AND ia.item_id = pe.id \
+             WHERE ia.path = ?1 AND {EVIDENCE_FILTER} \
+             ORDER BY pe.timestamp ASC, pe.id ASC"
+        ))?;
         for path in cluster_paths {
             // Evidence detail for this path, minus already-claimed entries.
-            let mut detail_stmt = conn.prepare(&format!(
-                "SELECT pe.id, pe.timestamp, pe.description \
-                 FROM progress_entries pe \
-                 JOIN item_anchors ia ON ia.item_type = 'progress_entry' AND ia.item_id = pe.id \
-                 WHERE ia.path = ?1 AND {EVIDENCE_FILTER} \
-                 ORDER BY pe.timestamp ASC, pe.id ASC"
-            ))?;
             let rows = detail_stmt
                 .query_map(rusqlite::params![path], |r| {
                     Ok((
@@ -187,8 +189,8 @@ pub fn handle(
             }
             let distinct_days = entries
                 .iter()
-                .map(|(_, ts, _)| ts.get(..10).unwrap_or(ts).to_string())
-                .collect::<HashSet<_>>()
+                .map(|(_, ts, _)| ts.get(..10).unwrap_or(ts))
+                .collect::<FxHashSet<_>>()
                 .len();
             if (distinct_days as i64) < min_days {
                 continue;
@@ -331,7 +333,7 @@ fn new_evidence_for(
     let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
         r.get::<_, i64>(0)
     })?;
-    let own: HashSet<i64> = own_evidence.iter().copied().collect();
+    let own: FxHashSet<i64> = own_evidence.iter().copied().collect();
     let mut out = Vec::new();
     for r in rows {
         let id = r?;
@@ -342,79 +344,138 @@ fn new_evidence_for(
     Ok(out)
 }
 
-/// Near-duplicate decision pairs: shared tag or anchor prefilter, then the
-/// FTS similarity gate within each pair. Output capped at
-/// `MAX_MERGE_SUGGESTIONS`; never auto-merged.
-fn merge_suggestions(conn: &Connection) -> Result<Vec<Value>> {
-    let mut pairs: BTreeSet<(i64, i64)> = BTreeSet::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT d1.id, d2.id FROM decisions d1 JOIN decisions d2 ON d1.id < d2.id \
-             WHERE d1.status = 'active' AND d1.archived = 0 \
-             AND d2.status = 'active' AND d2.archived = 0 \
-             AND EXISTS (SELECT 1 FROM json_each(d1.tags) t1 \
-                         JOIN json_each(d2.tags) t2 ON t2.value = t1.value)",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
-        for r in rows {
-            pairs.insert(r?);
+struct ActiveDecision {
+    id: i64,
+    summary: String,
+    tags: Option<String>,
+}
+
+fn extract_decision_tags(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let s = match item {
+                    Value::Null => continue,
+                    Value::String(s) => s,
+                    Value::Bool(_) | Value::Number(_) => item.to_string(),
+                    other => serde_json::to_string(&other).unwrap_or_default(),
+                };
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+            out
+        }
+        Ok(Value::Null) => Vec::new(),
+        Ok(Value::String(s)) => vec![s],
+        Ok(other) => vec![other.to_string()],
+        Err(_) => {
+            let mut out = Vec::new();
+            for t in crate::models::parse_tags(Some(raw)) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+            out
         }
     }
-    {
+}
+
+/// Near-duplicate decision pairs: shared tag or anchor prefilter via in-memory
+/// inverted indexes over a single active-decision scan, then the FTS similarity
+/// gate within each pair. Output capped at `MAX_MERGE_SUGGESTIONS`; never
+/// auto-merged.
+fn merge_suggestions(conn: &Connection) -> Result<Vec<Value>> {
+    let decisions: Vec<ActiveDecision> = {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT d1.id, d2.id FROM decisions d1 \
-             JOIN item_anchors a1 ON a1.item_type = 'decision' AND a1.item_id = d1.id \
-             JOIN decisions d2 ON d1.id < d2.id \
-             JOIN item_anchors a2 ON a2.item_type = 'decision' AND a2.item_id = d2.id \
-             WHERE d1.status = 'active' AND d1.archived = 0 \
-             AND d2.status = 'active' AND d2.archived = 0 \
-             AND a1.path = a2.path",
+            "SELECT id, summary, tags FROM decisions \
+             WHERE status = 'active' AND archived = 0 \
+             ORDER BY id ASC",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ActiveDecision {
+                id: r.get(0)?,
+                summary: r.get(1)?,
+                tags: r.get(2)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if decisions.len() < 2 {
+        return Ok(Vec::new());
+    }
+
+    let mut id_to_idx: FxHashMap<i64, usize> =
+        FxHashMap::with_capacity_and_hasher(decisions.len(), Default::default());
+    let mut tag_to_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+    for (idx, dec) in decisions.iter().enumerate() {
+        id_to_idx.insert(dec.id, idx);
+        for tag in extract_decision_tags(dec.tags.as_deref()) {
+            tag_to_indices.entry(tag).or_default().push(idx);
+        }
+    }
+
+    // Because `decisions` is ordered by `id ASC`, `(idx_a, idx_b)` order in
+    // `BTreeSet` matches `(d1.id, d2.id)` lexicographical order identically.
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for indices in tag_to_indices.values() {
+        for i in 0..indices.len() {
+            for j in (i + 1)..indices.len() {
+                pairs.insert((indices[i], indices[j]));
+            }
+        }
+    }
+
+    {
+        let mut path_to_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        let mut stmt =
+            conn.prepare("SELECT item_id, path FROM item_anchors WHERE item_type = 'decision'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         for r in rows {
-            pairs.insert(r?);
+            let (item_id, path) = r?;
+            if let Some(&idx) = id_to_idx.get(&item_id) {
+                path_to_indices.entry(path).or_default().push(idx);
+            }
+        }
+        for indices in path_to_indices.values_mut() {
+            indices.sort_unstable();
+            indices.dedup();
+            for i in 0..indices.len() {
+                for j in (i + 1)..indices.len() {
+                    pairs.insert((indices[i], indices[j]));
+                }
+            }
         }
     }
 
     let mut suggestions = Vec::new();
-    for (a, b) in pairs {
+    for (idx_a, idx_b) in pairs {
         if suggestions.len() >= MAX_MERGE_SUGGESTIONS {
             break;
         }
-        let sum_a: Option<String> = conn
-            .query_row(
-                "SELECT summary FROM decisions WHERE id = ?",
-                rusqlite::params![a],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let sum_b: Option<String> = conn
-            .query_row(
-                "SELECT summary FROM decisions WHERE id = ?",
-                rusqlite::params![b],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let (Some(sum_a), Some(sum_b)) = (sum_a, sum_b) else {
-            continue;
-        };
+        let dec_a = &decisions[idx_a];
+        let dec_b = &decisions[idx_b];
         // Similarity within the pair: search with each summary, require the
         // other side among the hits (either direction counts).
-        let hits_b = crate::ops::decision::find_similar(conn, &sum_a, 5)?;
-        if hits_b.iter().any(|h| h.id == b) {
+        let hits_b = crate::ops::decision::find_similar(conn, &dec_a.summary, 5)?;
+        if hits_b.iter().any(|h| h.id == dec_b.id) {
             suggestions.push(json!({
-                "source": a,
-                "target": b,
-                "shared_terms": crate::ops::decision::shared_terms(&sum_a, &sum_b),
+                "source": dec_a.id,
+                "target": dec_b.id,
+                "shared_terms": crate::ops::decision::shared_terms(&dec_a.summary, &dec_b.summary),
             }));
             continue;
         }
-        let hits_a = crate::ops::decision::find_similar(conn, &sum_b, 5)?;
-        if hits_a.iter().any(|h| h.id == a) {
+        let hits_a = crate::ops::decision::find_similar(conn, &dec_b.summary, 5)?;
+        if hits_a.iter().any(|h| h.id == dec_a.id) {
             suggestions.push(json!({
-                "source": a,
-                "target": b,
-                "shared_terms": crate::ops::decision::shared_terms(&sum_a, &sum_b),
+                "source": dec_a.id,
+                "target": dec_b.id,
+                "shared_terms": crate::ops::decision::shared_terms(&dec_a.summary, &dec_b.summary),
             }));
         }
     }
@@ -445,7 +506,7 @@ fn slug(path: &str) -> String {
 }
 
 /// Collision-free pattern name: base, then `-2`, `-3`, ...
-fn unique_name(base: &str, used: &mut HashSet<String>) -> String {
+fn unique_name(base: &str, used: &mut FxHashSet<String>) -> String {
     if used.insert(base.to_string()) {
         return base.to_string();
     }
@@ -456,4 +517,179 @@ fn unique_name(base: &str, used: &mut HashSet<String>) -> String {
         }
     }
     unreachable!("bounded by usize counter")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::OptionalExtension as _;
+
+    fn legacy_merge_suggestions_sql(conn: &Connection) -> Vec<Value> {
+        let mut pairs: BTreeSet<(i64, i64)> = BTreeSet::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT d1.id, d2.id FROM decisions d1 JOIN decisions d2 ON d1.id < d2.id \
+                     WHERE d1.status = 'active' AND d1.archived = 0 \
+                     AND d2.status = 'active' AND d2.archived = 0 \
+                     AND EXISTS (SELECT 1 FROM json_each(d1.tags) t1 \
+                                 JOIN json_each(d2.tags) t2 ON t2.value = t1.value)",
+                )
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+                .unwrap();
+            for r in rows {
+                pairs.insert(r.unwrap());
+            }
+        }
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT d1.id, d2.id FROM decisions d1 \
+                     JOIN item_anchors a1 ON a1.item_type = 'decision' AND a1.item_id = d1.id \
+                     JOIN decisions d2 ON d1.id < d2.id \
+                     JOIN item_anchors a2 ON a2.item_type = 'decision' AND a2.item_id = d2.id \
+                     WHERE d1.status = 'active' AND d1.archived = 0 \
+                     AND d2.status = 'active' AND d2.archived = 0 \
+                     AND a1.path = a2.path",
+                )
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+                .unwrap();
+            for r in rows {
+                pairs.insert(r.unwrap());
+            }
+        }
+
+        let mut suggestions = Vec::new();
+        for (a, b) in pairs {
+            if suggestions.len() >= MAX_MERGE_SUGGESTIONS {
+                break;
+            }
+            let sum_a: Option<String> = conn
+                .query_row(
+                    "SELECT summary FROM decisions WHERE id = ?",
+                    rusqlite::params![a],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            let sum_b: Option<String> = conn
+                .query_row(
+                    "SELECT summary FROM decisions WHERE id = ?",
+                    rusqlite::params![b],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            let (Some(sum_a), Some(sum_b)) = (sum_a, sum_b) else {
+                continue;
+            };
+            let hits_b = crate::ops::decision::find_similar(conn, &sum_a, 5).unwrap();
+            if hits_b.iter().any(|h| h.id == b) {
+                suggestions.push(json!({
+                    "source": a,
+                    "target": b,
+                    "shared_terms": crate::ops::decision::shared_terms(&sum_a, &sum_b),
+                }));
+                continue;
+            }
+            let hits_a = crate::ops::decision::find_similar(conn, &sum_b, 5).unwrap();
+            if hits_a.iter().any(|h| h.id == a) {
+                suggestions.push(json!({
+                    "source": a,
+                    "target": b,
+                    "shared_terms": crate::ops::decision::shared_terms(&sum_a, &sum_b),
+                }));
+            }
+        }
+        suggestions
+    }
+
+    #[test]
+    fn merge_suggestions_inverted_index_matches_legacy_sql_oracle() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::schema::SCHEMA).unwrap();
+
+        let seed = [
+            (
+                1,
+                "Use borrowed SQL params slice in rusqlite queries",
+                r#"["perf","sql","perf"]"#,
+                "active",
+                0,
+            ),
+            (
+                2,
+                "Use borrowed SQL params vector in rusqlite statements",
+                r#"["sql","wave1"]"#,
+                "active",
+                0,
+            ),
+            (
+                3,
+                "Prune stale markdown files during export runs",
+                r#"[]"#,
+                "active",
+                0,
+            ),
+            (
+                4,
+                "Prune stale markdown files when exporting entities",
+                r#"[]"#,
+                "active",
+                0,
+            ),
+            (
+                5,
+                "Use borrowed SQL params slice in rusqlite queries superseded",
+                r#"["sql"]"#,
+                "superseded",
+                0,
+            ),
+            (
+                6,
+                "Use borrowed SQL params slice in rusqlite queries archived",
+                r#"["sql"]"#,
+                "active",
+                1,
+            ),
+            (
+                7,
+                "Completely unrelated Louvain modularity clustering threshold",
+                r#"["sql"]"#,
+                "active",
+                0,
+            ),
+        ];
+
+        for (id, summary, tags, status, archived) in seed {
+            conn.execute(
+                "INSERT INTO decisions (id, uuid, timestamp, summary, tags, status, archived) \
+                 VALUES (?1, ?2, '2026-05-01T00:00:00Z', ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, format!("u-{id}"), summary, tags, status, archived],
+            )
+            .unwrap();
+        }
+        // Decisions 3 and 4 share only an anchor (no tags) and must still be paired.
+        for id in [3_i64, 4_i64] {
+            conn.execute(
+                "INSERT INTO item_anchors (item_type, item_id, path, timestamp) \
+                 VALUES ('decision', ?1, 'src/ops/transfer/export.rs', '2026-05-01T00:00:00Z')",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        }
+
+        let got = merge_suggestions(&conn).unwrap();
+        let expected = legacy_merge_suggestions_sql(&conn);
+        assert_eq!(got, expected);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["source"], 1);
+        assert_eq!(got[0]["target"], 2);
+        assert_eq!(got[1]["source"], 3);
+        assert_eq!(got[1]["target"], 4);
+    }
 }

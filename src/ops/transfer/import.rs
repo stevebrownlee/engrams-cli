@@ -1,8 +1,9 @@
+use crate::models::{FxHashMap, FxHashSet};
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,11 +84,11 @@ fn existing_ids_in_table(
     conn: &Connection,
     table: &'static str,
     ids: &[i64],
-) -> Result<HashSet<i64>> {
+) -> Result<FxHashSet<i64>> {
     if ids.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(FxHashSet::default());
     }
-    let mut out = HashSet::with_capacity(ids.len());
+    let mut out = FxHashSet::with_capacity_and_hasher(ids.len(), Default::default());
     for chunk in ids.chunks(900) {
         let sql = format!(
             "SELECT id FROM {table} WHERE id IN ({})",
@@ -95,7 +96,7 @@ fn existing_ids_in_table(
         );
         let params: Vec<&dyn rusqlite::ToSql> =
             chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| r.get::<_, i64>(0))?;
         for r in rows {
             out.insert(r?);
@@ -105,7 +106,7 @@ fn existing_ids_in_table(
 }
 
 fn entity_exists(
-    existing_by_table: &HashMap<&'static str, HashSet<i64>>,
+    existing_by_table: &FxHashMap<&'static str, FxHashSet<i64>>,
     kind: &str,
     id: i64,
 ) -> bool {
@@ -115,6 +116,27 @@ fn entity_exists(
     existing_by_table
         .get(table)
         .is_some_and(|set| set.contains(&id))
+}
+
+fn upsert_code_file_cached(
+    conn: &Connection,
+    cache: &mut FxHashMap<String, Option<i64>>,
+    existing_by_table: &mut FxHashMap<&'static str, FxHashSet<i64>>,
+    path: &str,
+    ts: &str,
+    root: Option<&Path>,
+) -> Result<i64> {
+    let cleaned = crate::ops::anchor::fold_worktree_segments(path);
+    if let Some(Some(id)) = cache.get(cleaned.as_ref()).copied() {
+        return Ok(id);
+    }
+    let id = crate::ops::graph::code::upsert_file(conn, cleaned.as_ref(), ts, root)?;
+    existing_by_table
+        .entry("code_nodes")
+        .or_default()
+        .insert(id);
+    cache.insert(cleaned.into_owned(), Some(id));
+    Ok(id)
 }
 
 pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Value> {
@@ -193,10 +215,10 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
             .get("updated_at")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO product_context(id, content, version, updated_at) VALUES (1, ?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET content=excluded.content, version=excluded.version, updated_at=excluded.updated_at",
-            params![serde_json::to_string(content_obj)?, version, updated_at],
-        )?;
+        )?
+        .execute(params![serde_json::to_string(content_obj)?, version, updated_at])?;
         imported.insert("product_context".to_string(), serde_json::json!(1));
     }
 
@@ -209,10 +231,10 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
             .get("updated_at")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO active_contexts(name, content, version, updated_at) VALUES ('default', ?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET content=excluded.content, version=excluded.version, updated_at=excluded.updated_at",
-            params![serde_json::to_string(content_obj)?, version, updated_at],
-        )?;
+        )?
+        .execute(params![serde_json::to_string(content_obj)?, version, updated_at])?;
         imported.insert("active_context".to_string(), serde_json::json!(1));
     }
 
@@ -260,10 +282,10 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
             let archived = json.get("archived").and_then(|v| v.as_i64()).unwrap_or(0);
             let contract = json.get("contract").and_then(|v| v.as_str());
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR REPLACE INTO decisions (id, uuid, summary, rationale, implementation_details, tags, timestamp, status, commit_sha, importance, access_count, last_accessed_at, archived, contract) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![id, uuid, summary, rationale, implementation_details, tags_json, timestamp, status, commit_sha, importance, access_count, last_accessed_at, archived, contract],
-            )?;
+            )?
+            .execute(params![id, uuid, summary, rationale, implementation_details, tags_json, timestamp, status, commit_sha, importance, access_count, last_accessed_at, archived, contract])?;
             Ok(())
         })();
         match res {
@@ -297,14 +319,14 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
             let parent_id = json.get("parent_id").and_then(|v| v.as_i64());
             let commit_sha = json.get("commit_sha").and_then(|v| v.as_str());
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO progress_entries (id, timestamp, status, description, parent_id, commit_sha) \
                  VALUES (?1, ?2, ?3, ?4, NULL, ?5) \
                  ON CONFLICT(id) DO UPDATE SET \
                  timestamp=excluded.timestamp, status=excluded.status, \
                  description=excluded.description, parent_id=NULL, commit_sha=excluded.commit_sha",
-                params![id, timestamp, status, description, commit_sha],
-            )?;
+            )?
+            .execute(params![id, timestamp, status, description, commit_sha])?;
             Ok(parent_id.map(|pid| (id, pid)))
         })();
         match res {
@@ -326,10 +348,8 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
         let existing_parents = existing_ids_in_table(&tx, "progress_entries", &parent_ids)?;
         for (rel_file, id, pid) in pending_parents {
             if existing_parents.contains(&pid) {
-                tx.execute(
-                    "UPDATE progress_entries SET parent_id = ?1 WHERE id = ?2",
-                    params![pid, id],
-                )?;
+                tx.prepare_cached("UPDATE progress_entries SET parent_id = ?1 WHERE id = ?2")?
+                    .execute(params![pid, id])?;
             } else {
                 skipped_references.push(serde_json::json!({
                     "file": rel_file,
@@ -387,10 +407,10 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                 .unwrap_or(1.0);
             let last_confirmed_at = json.get("last_confirmed_at").and_then(|v| v.as_str());
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO system_patterns (id, uuid, name, description, tags, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) ON CONFLICT(name) DO UPDATE SET description=excluded.description, tags=excluded.tags, timestamp=excluded.timestamp, check_kind=excluded.check_kind, check_expr=excluded.check_expr, severity=excluded.severity, importance=excluded.importance, access_count=excluded.access_count, last_accessed_at=excluded.last_accessed_at, archived=excluded.archived, confidence=excluded.confidence, last_confirmed_at=excluded.last_confirmed_at",
-                params![id, uuid, name, description, tags_json, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at],
-            )?;
+            )?
+            .execute(params![id, uuid, name, description, tags_json, timestamp, check_kind, check_expr, severity, importance, access_count, last_accessed_at, archived, confidence, last_confirmed_at])?;
             Ok(())
         })();
         match res {
@@ -426,10 +446,10 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
 
             let value_str = serde_json::to_string(value)?;
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO custom_data (id, timestamp, category, key, value) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(category, key) DO UPDATE SET value=excluded.value, timestamp=excluded.timestamp",
-                params![id, timestamp, category, key, value_str],
-            )?;
+            )?
+            .execute(params![id, timestamp, category, key, value_str])?;
             Ok(())
         })();
         match res {
@@ -453,64 +473,64 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                 .get("id")
                 .and_then(|v| v.as_i64())
                 .ok_or_else(|| anyhow::anyhow!("missing id"))?;
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR REPLACE INTO schemas (id, uuid, name, summary, summary_source, \
                  status, centroid_json, confidence, importance, access_count, \
                  last_accessed_at, last_confirmed_at, created_at, updated_at, \
                  kind, kind_reasons_json, statement, scope_json) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                params![
-                    id,
-                    json.get("uuid")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| anyhow::anyhow!("missing uuid"))?,
-                    json.get("name")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| anyhow::anyhow!("missing name"))?,
-                    json.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
-                    json.get("summary_source")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("drafted"),
-                    json.get("status")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("active"),
-                    json.get("centroid_json")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("{}"),
-                    json.get("confidence")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0),
-                    json.get("importance")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0),
-                    json.get("access_count")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0),
-                    json.get("last_accessed_at").and_then(|v| v.as_str()),
-                    json.get("last_confirmed_at").and_then(|v| v.as_str()),
-                    json.get("created_at")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                    json.get("updated_at")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                    // spec 0004 AC-6: kind/kind_reasons_json are the exported
-                    // confirm-time snapshot — written verbatim, never re-derived.
-                    // Exports older than the columns fall back to the defaults.
-                    json.get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unclear"),
-                    json.get("kind_reasons_json")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("[]"),
-                    // spec 0007 AC-10: statement and scope_json round-trip verbatim;
-                    // pre-v16 exports fall back to NULL and the empty scope JSON.
-                    json.get("statement").and_then(|v| v.as_str()),
-                    json.get("scope_json")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(DEFAULT_SCOPE_JSON),
-                ],
-            )?;
+            )?
+            .execute(params![
+                id,
+                json.get("uuid")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("missing uuid"))?,
+                json.get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("missing name"))?,
+                json.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
+                json.get("summary_source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("drafted"),
+                json.get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("active"),
+                json.get("centroid_json")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("{}"),
+                json.get("confidence")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0),
+                json.get("importance")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0),
+                json.get("access_count")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
+                json.get("last_accessed_at").and_then(|v| v.as_str()),
+                json.get("last_confirmed_at").and_then(|v| v.as_str()),
+                json.get("created_at")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                json.get("updated_at")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                // spec 0004 AC-6: kind/kind_reasons_json are the exported
+                // confirm-time snapshot — written verbatim, never re-derived.
+                // Exports older than the columns fall back to the defaults.
+                json.get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unclear"),
+                json.get("kind_reasons_json")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("[]"),
+                // spec 0007 AC-10: statement and scope_json round-trip verbatim;
+                // pre-v16 exports fall back to NULL and the empty scope JSON.
+                json.get("statement").and_then(|v| v.as_str()),
+                json.get("scope_json")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(DEFAULT_SCOPE_JSON),
+            ])?;
             Ok(id)
         })();
         match res {
@@ -634,13 +654,15 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
         }
     }
 
-    let mut existing_by_table: HashMap<&'static str, HashSet<i64>> =
-        HashMap::with_capacity(candidate_ids.len());
+    let mut existing_by_table: FxHashMap<&'static str, FxHashSet<i64>> =
+        FxHashMap::with_capacity_and_hasher(candidate_ids.len(), Default::default());
     for (table, mut ids) in candidate_ids {
         ids.sort_unstable();
         ids.dedup();
         existing_by_table.insert(table, existing_ids_in_table(&tx, table, &ids)?);
     }
+
+    let mut code_file_cache: FxHashMap<String, Option<i64>> = FxHashMap::default();
 
     let mut links_count = 0;
     for pf in &links_files {
@@ -726,29 +748,35 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
             }
 
             let source_item_id: Cow<'_, str> = if let Some(sp) = source_path {
-                let new_id = crate::ops::graph::code::upsert_file(&tx, sp, timestamp, root)?;
-                existing_by_table
-                    .entry("code_nodes")
-                    .or_default()
-                    .insert(new_id);
+                let new_id = upsert_code_file_cached(
+                    &tx,
+                    &mut code_file_cache,
+                    &mut existing_by_table,
+                    sp,
+                    timestamp,
+                    root,
+                )?;
                 Cow::Owned(new_id.to_string())
             } else {
                 Cow::Borrowed(raw_source_id)
             };
             let target_item_id: Cow<'_, str> = if let Some(tp) = target_path {
-                let new_id = crate::ops::graph::code::upsert_file(&tx, tp, timestamp, root)?;
-                existing_by_table
-                    .entry("code_nodes")
-                    .or_default()
-                    .insert(new_id);
+                let new_id = upsert_code_file_cached(
+                    &tx,
+                    &mut code_file_cache,
+                    &mut existing_by_table,
+                    tp,
+                    timestamp,
+                    root,
+                )?;
                 Cow::Owned(new_id.to_string())
             } else {
                 Cow::Borrowed(raw_target_id)
             };
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR REPLACE INTO context_links (id, source_item_type, source_item_id, target_item_type, target_item_id, relationship_type, description, timestamp, origin, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![id, source_item_type, source_item_id, target_item_type, target_item_id, relationship_type, description, timestamp, origin, source],
-            )?;
+            )?
+            .execute(params![id, source_item_type, source_item_id, target_item_type, target_item_id, relationship_type, description, timestamp, origin, source])?;
             Ok(true)
         })();
         match res {
@@ -793,10 +821,10 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                 return Ok(false);
             }
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR REPLACE INTO item_anchors (id, item_type, item_id, path, timestamp) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, item_type, item_id, path, timestamp],
-            )?;
+            )?
+            .execute(params![id, item_type, item_id, path, timestamp])?;
             Ok(true)
         })();
         match res {
@@ -848,12 +876,14 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                         continue;
                     }
                     let mid: Cow<'_, str> = if let Some(mp) = member_path {
-                        let new_id =
-                            crate::ops::graph::code::upsert_file(&tx, mp, created_at, root)?;
-                        existing_by_table
-                            .entry("code_nodes")
-                            .or_default()
-                            .insert(new_id);
+                        let new_id = upsert_code_file_cached(
+                            &tx,
+                            &mut code_file_cache,
+                            &mut existing_by_table,
+                            mp,
+                            created_at,
+                            root,
+                        )?;
                         Cow::Owned(new_id.to_string())
                     } else {
                         Cow::Borrowed(raw_mid)
@@ -866,7 +896,7 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                     // The generic links export already carries manual-origin
                     // member_of edges (confirm writes origin='manual') — insert
                     // only when the membership is genuinely absent.
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO context_links (source_item_type, source_item_id, \
                          target_item_type, target_item_id, relationship_type, timestamp, origin, source, weight) \
                          SELECT ?1, ?2, 'schema', ?3, 'member_of', ?4, ?5, ?6, 1.0 \
@@ -874,8 +904,8 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                            SELECT 1 FROM context_links WHERE relationship_type = 'member_of' \
                            AND target_item_type = 'schema' AND target_item_id = ?3 \
                            AND source_item_type = ?1 AND source_item_id = ?2)",
-                        params![kind, mid, id, created_at, origin, provenance],
-                    )?;
+                    )?
+                    .execute(params![kind, mid, id, created_at, origin, provenance])?;
                 }
             }
             // Fired-suggestion resolutions (accepted/declined are user intent,
@@ -898,18 +928,18 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                         }));
                         continue;
                     }
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT OR REPLACE INTO schema_suggestions (ts, schema_id, item_kind, item_id, fit, status) \
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            s.get("ts").and_then(|v| v.as_str()).unwrap_or(""),
-                            id,
-                            item_kind,
-                            item_id,
-                            s.get("fit").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                            s.get("status").and_then(|v| v.as_str()).unwrap_or("suggested"),
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        s.get("ts").and_then(|v| v.as_str()).unwrap_or(""),
+                        id,
+                        item_kind,
+                        item_id,
+                        s.get("fit").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        s.get("status").and_then(|v| v.as_str()).unwrap_or("suggested"),
+                    ])?;
                 }
             }
             Ok(())
@@ -991,33 +1021,33 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                 .unwrap_or("");
             let decided_at = json.get("decided_at").and_then(|v| v.as_str());
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR REPLACE INTO schema_proposals \
                  (id, uuid, name, statement, summary, scope_json, members_json, \
                   contrary_json, evidence_json, source_kind, source_ref, lens, session, \
                   status, decision_note, schema_id, created_at, decided_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                params![
-                    id,
-                    uuid,
-                    name,
-                    statement,
-                    summary,
-                    scope_json,
-                    members_json,
-                    contrary_json,
-                    evidence_json,
-                    source_kind,
-                    source_ref,
-                    lens,
-                    session,
-                    status,
-                    decision_note,
-                    schema_id,
-                    created_at,
-                    decided_at,
-                ],
-            )?;
+            )?
+            .execute(params![
+                id,
+                uuid,
+                name,
+                statement,
+                summary,
+                scope_json,
+                members_json,
+                contrary_json,
+                evidence_json,
+                source_kind,
+                source_ref,
+                lens,
+                session,
+                status,
+                decision_note,
+                schema_id,
+                created_at,
+                decided_at,
+            ])?;
             Ok(())
         })();
         match res {
@@ -1057,18 +1087,18 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
             if !schema_ok || !item_ok {
                 continue;
             }
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR REPLACE INTO schema_suggestions (ts, schema_id, item_kind, item_id, fit, status) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    s.get("ts").and_then(|v| v.as_str()).unwrap_or(""),
-                    schema_id,
-                    item_kind,
-                    item_id,
-                    s.get("fit").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    s.get("status").and_then(|v| v.as_str()).unwrap_or("suggested"),
-                ],
-            )?;
+            )?
+            .execute(params![
+                s.get("ts").and_then(|v| v.as_str()).unwrap_or(""),
+                schema_id,
+                item_kind,
+                item_id,
+                s.get("fit").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                s.get("status").and_then(|v| v.as_str()).unwrap_or("suggested"),
+            ])?;
         }
     }
 
@@ -1106,7 +1136,7 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
                 skipped_references.push(serde_json::json!({
                     "file": "schemas/retrieval_surfaces.json",
                     "reference": format!("{node_kind}:{raw_node_id}"),
-                    "reason": format!("no {node_kind} {raw_node_id}"),
+                "reason": format!("no {node_kind} {raw_node_id}"),
                 }));
             }
             if !schema_ok || !node_ok {
@@ -1114,24 +1144,26 @@ pub fn handle(conn: &Connection, path: &Path, root: Option<&Path>) -> Result<Val
             }
 
             let node_id = if let Some(sp) = surface_path {
-                let new_id = crate::ops::graph::code::upsert_file(&tx, sp, ts, root)?;
-                existing_by_table
-                    .entry("code_nodes")
-                    .or_default()
-                    .insert(new_id);
-                new_id
+                upsert_code_file_cached(
+                    &tx,
+                    &mut code_file_cache,
+                    &mut existing_by_table,
+                    sp,
+                    ts,
+                    root,
+                )?
             } else {
                 raw_node_id
             };
             // No unique key on this table; the natural key (ts, cmd, arg,
             // node_kind, node_id) guards against double-import duplication.
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO retrieval_surfaces (ts, cmd, arg, node_kind, node_id) \
                  SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (\
                    SELECT 1 FROM retrieval_surfaces WHERE ts = ?1 AND cmd = ?2 \
                    AND arg IS ?3 AND node_kind = ?4 AND node_id = ?5)",
-                params![ts, cmd, arg, node_kind, node_id],
-            )?;
+            )?
+            .execute(params![ts, cmd, arg, node_kind, node_id])?;
         }
     }
 
@@ -1338,5 +1370,86 @@ mod tests {
             )
             .unwrap();
         assert_eq!(schema_id, None);
+    }
+
+    #[test]
+    fn re_export_prunes_deleted_rows_so_import_does_not_resurrect_zombies() {
+        let src = mem_db();
+        src.execute_batch(
+            "INSERT INTO decisions (id, uuid, timestamp, summary) VALUES
+               (1, 'ud1', '2026-10-01T00:00:00Z', 'keep decision'),
+               (2, 'ud2', '2026-10-02T00:00:00Z', 'delete decision');
+             INSERT INTO progress_entries (id, timestamp, status, description) VALUES
+               (1, '2026-10-01T00:00:00Z', 'Done', 'keep progress'),
+               (2, '2026-10-02T00:00:00Z', 'Done', 'delete progress');
+             INSERT INTO system_patterns (id, uuid, name, timestamp) VALUES
+               (1, 'up1', 'keep-pat', '2026-10-01T00:00:00Z'),
+               (2, 'up2', 'delete-pat', '2026-10-02T00:00:00Z');
+             INSERT INTO custom_data (id, timestamp, category, key, value) VALUES
+               (1, '2026-10-01T00:00:00Z', 'cat', 'keep', '\"v1\"'),
+               (2, '2026-10-02T00:00:00Z', 'cat', 'delete', '\"v2\"');
+             INSERT INTO context_links (id, source_item_type, source_item_id, target_item_type, target_item_id, relationship_type, timestamp, origin) VALUES
+               (1, 'decision', '1', 'system_pattern', '1', 'implements', '2026-10-01T00:00:00Z', 'manual'),
+               (2, 'decision', '2', 'system_pattern', '2', 'implements', '2026-10-02T00:00:00Z', 'manual');
+             INSERT INTO item_anchors (id, item_type, item_id, path, timestamp) VALUES
+               (1, 'decision', 1, 'src/a.rs', '2026-10-01T00:00:00Z'),
+               (2, 'decision', 2, 'src/b.rs', '2026-10-02T00:00:00Z');
+             INSERT INTO schemas (id, uuid, name, summary, status, centroid_json, created_at, updated_at) VALUES
+               (1, 'us1', 'keep-schema', 'When a: b', 'active', '{}', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z'),
+               (2, 'us2', 'delete-schema', 'When c: d', 'active', '{}', '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z');
+             INSERT INTO schema_proposals (id, uuid, name, statement, summary, scope_json, members_json, evidence_json, source_kind, created_at) VALUES
+               (1, 'usp1', 'keep-prop', 'Claim 1', 'When a: b', '{\"tags\":[],\"paths\":[]}', '[\"decision:1\"]', '{\"notes\":1,\"files\":1,\"days\":1,\"contrary\":0}', 'manual', '2026-10-01T00:00:00Z'),
+               (2, 'usp2', 'delete-prop', 'Claim 2', 'When c: d', '{\"tags\":[],\"paths\":[]}', '[\"decision:2\"]', '{\"notes\":1,\"files\":1,\"days\":1,\"contrary\":0}', 'manual', '2026-10-02T00:00:00Z');",
+        )
+        .unwrap();
+
+        let temp = TempDir::new().unwrap();
+        let exp_dir = temp.path().join("export");
+        super::super::export::handle(&src, &exp_dir).unwrap();
+        assert!(exp_dir.join("decisions/2.md").exists());
+        assert!(exp_dir.join("schemas/2.md").exists());
+
+        src.execute_batch(
+            "DELETE FROM context_links WHERE id = 2;
+             DELETE FROM item_anchors WHERE id = 2;
+             DELETE FROM decisions WHERE id = 2;
+             DELETE FROM progress_entries WHERE id = 2;
+             DELETE FROM system_patterns WHERE id = 2;
+             DELETE FROM custom_data WHERE id = 2;
+             DELETE FROM schemas WHERE id = 2;
+             DELETE FROM schema_proposals WHERE id = 2;",
+        )
+        .unwrap();
+
+        super::super::export::handle(&src, &exp_dir).unwrap();
+        for dir in [
+            "decisions",
+            "progress",
+            "patterns",
+            "custom_data",
+            "links",
+            "anchors",
+            "schemas",
+            "schema_proposals",
+        ] {
+            assert!(exp_dir.join(dir).join("1.md").exists(), "{dir}/1.md kept");
+            assert!(
+                !exp_dir.join(dir).join("2.md").exists(),
+                "{dir}/2.md pruned"
+            );
+        }
+        assert!(exp_dir.join("manifest.json").exists());
+        assert!(exp_dir.join("schemas/retrieval_surfaces.json").exists());
+
+        let dst = mem_db();
+        let imp = super::handle(&dst, &exp_dir, None).unwrap();
+        assert_eq!(imp["imported"]["decisions"], 1);
+        assert_eq!(imp["imported"]["progress"], 1);
+        assert_eq!(imp["imported"]["patterns"], 1);
+        assert_eq!(imp["imported"]["custom_data"], 1);
+        assert_eq!(imp["imported"]["links"], 1);
+        assert_eq!(imp["imported"]["anchors"], 1);
+        assert_eq!(imp["imported"]["schemas"], 1);
+        assert_eq!(imp["imported"]["schema_proposals"], 1);
     }
 }
