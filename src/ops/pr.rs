@@ -81,26 +81,6 @@ pub fn pr_urls_for(conn: &Connection, item_type: &str, item_id: i64) -> Result<V
     Ok(urls)
 }
 
-pub fn pr_urls_map(conn: &Connection, item_type: &str) -> Result<HashMap<i64, Vec<String>>> {
-    let mut stmt = conn.prepare(
-        "SELECT source_item_id, target_item_id FROM context_links WHERE source_item_type=?1 AND target_item_type='pr' ORDER BY id ASC"
-    )?;
-    let rows = stmt.query_map(params![item_type], |row| {
-        let sid_str: String = row.get(0)?;
-        let tid: String = row.get(1)?;
-        let sid = sid_str.parse::<i64>().unwrap_or(0);
-        Ok((sid, tid))
-    })?;
-    let mut map = HashMap::new();
-    for r in rows {
-        let (sid, tid) = r?;
-        if sid > 0 {
-            map.entry(sid).or_insert_with(Vec::new).push(tid);
-        }
-    }
-    Ok(map)
-}
-
 pub fn pr_urls_for_ids(
     conn: &Connection,
     item_type: &str,

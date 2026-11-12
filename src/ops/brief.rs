@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::models::{FxHashMap, FxHashSet};
+use crate::ops::graph::model::{NodeId, NodeKey, NodeKind};
 use crate::ops::graph::parse_node;
 
 const MAX_TEXT: usize = 300;
@@ -198,7 +199,8 @@ fn resolve(conn: &Connection, target: &str) -> Result<(String, String)> {
     if target.contains(':') {
         if let Ok(k) = parse_node(target) {
             if node_exists(conn, &k)? {
-                return Ok(k);
+                let mut buf = [0u8; 20];
+                return Ok((k.kind_str().to_string(), k.id_str(&mut buf).to_string()));
             }
             // Fall through to FTS when the ref names a node we don't have.
         }
@@ -220,29 +222,34 @@ fn resolve(conn: &Connection, target: &str) -> Result<(String, String)> {
     anyhow::bail!("no node '{}' and no FTS match for the query", target)
 }
 
-fn node_exists(conn: &Connection, key: &(String, String)) -> Result<bool> {
-    if key.0 == "pr" {
+fn node_exists(conn: &Connection, key: &NodeKey) -> Result<bool> {
+    if key.kind == NodeKind::Pr {
         // PR "nodes" are context_links rows; the id is the URL itself.
+        let mut buf = [0u8; 20];
         let found = conn
             .query_row(
                 "SELECT 1 FROM context_links WHERE target_item_type = 'pr' AND target_item_id = ?1 LIMIT 1",
-                [&key.1],
+                [key.id_str(&mut buf)],
                 |r| r.get::<_, i64>(0),
             )
             .optional()?;
         return Ok(found.is_some());
     }
-    let sql = match key.0.as_str() {
-        "decision" => "SELECT 1 FROM decisions WHERE id = ?1",
-        "system_pattern" => "SELECT 1 FROM system_patterns WHERE id = ?1",
-        "progress_entry" => "SELECT 1 FROM progress_entries WHERE id = ?1",
-        "custom_data" => "SELECT 1 FROM custom_data WHERE id = ?1",
-        "code" => "SELECT 1 FROM code_nodes WHERE id = ?1",
-        "schema" => "SELECT 1 FROM schemas WHERE id = ?1",
+    let sql = match key.kind {
+        NodeKind::Decision => "SELECT 1 FROM decisions WHERE id = ?1",
+        NodeKind::SystemPattern => "SELECT 1 FROM system_patterns WHERE id = ?1",
+        NodeKind::ProgressEntry => "SELECT 1 FROM progress_entries WHERE id = ?1",
+        NodeKind::CustomData => "SELECT 1 FROM custom_data WHERE id = ?1",
+        NodeKind::Code => "SELECT 1 FROM code_nodes WHERE id = ?1",
+        NodeKind::Schema => "SELECT 1 FROM schemas WHERE id = ?1",
         _ => return Ok(false),
     };
-    let Ok(idv) = key.1.parse::<i64>() else {
-        return Ok(false);
+    let idv = match &key.id {
+        NodeId::Int(n) => *n,
+        NodeId::Str(s) => match s.parse::<i64>() {
+            Ok(n) => n,
+            Err(_) => return Ok(false),
+        },
     };
     let found = conn
         .query_row(sql, [idv], |r| r.get::<_, i64>(0))

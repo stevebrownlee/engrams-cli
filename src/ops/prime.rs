@@ -551,7 +551,8 @@ fn cached_graph_summary(conn: &Connection) -> Option<Value> {
                   + (SELECT COUNT(*) FROM system_patterns) \
                   + (SELECT COUNT(*) FROM progress_entries) \
                   + (SELECT COUNT(*) FROM custom_data) \
-                  + (SELECT COUNT(*) FROM code_nodes)",
+                  + (SELECT COUNT(*) FROM code_nodes) \
+                  + (SELECT COUNT(*) FROM schemas)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )

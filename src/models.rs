@@ -5,14 +5,12 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
 
-#[allow(dead_code)] // Wired across graph and schema maps in Waves 1-2
 #[derive(Default, Clone)]
 pub struct FxHasher {
     hash: u64,
 }
 
 impl FxHasher {
-    #[allow(dead_code)] // Wired across graph and schema maps in Waves 1-2
     #[inline]
     fn add_to_hash(&mut self, i: u64) {
         self.hash = (self.hash.rotate_left(5) ^ i).wrapping_mul(FX_SEED);
@@ -70,10 +68,8 @@ impl Hasher for FxHasher {
     }
 }
 
-#[allow(dead_code)] // Wired across graph and schema maps in Waves 1-2
 pub(crate) type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
-#[allow(dead_code)] // Wired across graph and schema maps in Waves 1-2
 pub(crate) type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
 /// Single source of truth for the decisions row projection. SELECT lists must

@@ -35,7 +35,7 @@ fn now() -> String {
 
 /// Canonical member string: `kind:id` in the database's kind spelling.
 fn member_string(key: &NodeKey) -> String {
-    format!("{}:{}", key.0, key.1)
+    super::super::graph::model::fmt_node(key)
 }
 
 /// Sorted member strings; the staging identity unit.

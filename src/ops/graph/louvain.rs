@@ -9,12 +9,14 @@
 //! or hash-map iteration order influences any output.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::model::{load, Graph, NodeKey};
+use crate::models::FxHashMap;
+
+use super::model::{load, Graph, NodeKey, NodeKind};
 
 /// Co-observation count at which an overlay layer reaches full strength.
 /// Sweep constant owned by the dogfood gate; below the cap a pair's layer
@@ -106,20 +108,13 @@ pub fn union_graph(
     let anchor_groups = co_anchor_groups(conn)?;
     let surface_groups = co_retrieval_groups(conn)?;
 
+    // Overlay ghosts stay out of the node universe: `base.nodes` already owns
+    // every live node, and `add_layer` drops any telemetry endpoint absent from
+    // `index` (e.g. a `retrieval_surfaces` event naming a deleted item).
     let mut keys: Vec<NodeKey> = base.nodes.clone();
-    // Overlay ghosts stay out of the node universe: a group key naming a
-    // node absent from the base projection (kind/id with no backing row,
-    // e.g. a retrieval_surfaces event naming a since-deleted item) must not
-    // materialize as a node. The rolling-window prune bounds their history;
-    // this filter bounds the present.
-    for groups in [&commit_groups, &anchor_groups, &surface_groups] {
-        for group in groups {
-            keys.extend(group.iter().filter(|k| base.contains(k)).cloned());
-        }
-    }
     keys.sort();
     keys.dedup();
-    let index: HashMap<NodeKey, usize> = keys
+    let index: FxHashMap<NodeKey, usize> = keys
         .iter()
         .enumerate()
         .map(|(i, k)| (k.clone(), i))
@@ -151,7 +146,7 @@ pub fn union_graph(
 fn add_layer(
     pairs: &mut BTreeMap<(usize, usize), f64>,
     groups: &[Vec<NodeKey>],
-    index: &HashMap<NodeKey, usize>,
+    index: &FxHashMap<NodeKey, usize>,
     layer_weight: f64,
 ) {
     if layer_weight <= 0.0 {
@@ -198,19 +193,15 @@ fn co_commit_groups(conn: &Connection) -> Result<Vec<Vec<NodeKey>>> {
          WHERE d.commit_sha IS NOT NULL AND d.status = 'active' AND d.archived = 0 \
          ORDER BY d.id, a.path",
     )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
     // Group anchors by decision id first; skip any decision whose anchors span
     // multiple distinct sub-repositories (a single SHA cannot represent both).
     let mut per_dec: BTreeMap<i64, (String, Option<String>)> = BTreeMap::new();
-    for r in rows {
-        let (sha, id, path) = r?;
-        let prefix = anchor_repo_prefix(&path);
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let sha: String = row.get(0)?;
+        let id: i64 = row.get(1)?;
+        let path = row.get_ref(2)?.as_str()?;
+        let prefix = anchor_repo_prefix(path);
         match per_dec.entry(id) {
             std::collections::btree_map::Entry::Vacant(v) => {
                 v.insert((sha, Some(prefix.to_string())));
@@ -230,7 +221,7 @@ fn co_commit_groups(conn: &Connection) -> Result<Vec<Vec<NodeKey>>> {
             groups
                 .entry((repo_prefix, sha))
                 .or_default()
-                .push(("decision".to_string(), id.to_string()));
+                .push(NodeKey::new_int(NodeKind::Decision, id));
         }
     }
     Ok(groups
@@ -245,19 +236,15 @@ fn co_anchor_groups(conn: &Connection) -> Result<Vec<Vec<NodeKey>>> {
         "SELECT item_type, item_id, path FROM item_anchors \
          ORDER BY path, item_type, item_id",
     )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    for r in rows {
-        let (item_type, id, path) = r?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let item_type = row.get_ref(0)?.as_str()?;
+        let id: i64 = row.get(1)?;
+        let path: String = row.get(2)?;
         groups
             .entry(path)
             .or_default()
-            .push((canonical_kind(&item_type).to_string(), id.to_string()));
+            .push(NodeKey::new_int(NodeKind::from_alias(item_type), id));
     }
     Ok(groups.into_values().collect())
 }
@@ -269,34 +256,19 @@ fn co_retrieval_groups(conn: &Connection) -> Result<Vec<Vec<NodeKey>>> {
          WHERE NOT (cmd = 'prime' AND arg IS NULL) \
          ORDER BY ts, cmd, arg, node_kind, node_id",
     )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, i64>(4)?,
-        ))
-    })?;
-    for r in rows {
-        let (ts, cmd, arg, node_kind, node_id) = r?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let ts: String = row.get(0)?;
+        let cmd: String = row.get(1)?;
+        let arg: Option<String> = row.get(2)?;
+        let node_kind = row.get_ref(3)?.as_str()?;
+        let node_id: i64 = row.get(4)?;
         groups
             .entry((ts, cmd, arg))
             .or_default()
-            .push((canonical_kind(&node_kind).to_string(), node_id.to_string()));
+            .push(NodeKey::new_int(NodeKind::from_alias(node_kind), node_id));
     }
     Ok(groups.into_values().collect())
-}
-
-/// Map external kind spellings onto the graph projection's node kinds
-/// (mirrors `super::parse_node`).
-fn canonical_kind(raw: &str) -> &str {
-    match raw {
-        "pattern" | "system-pattern" | "system_pattern" => "system_pattern",
-        "progress-entry" | "progress_entry" => "progress_entry",
-        "custom-data" | "custom_data" => "custom_data",
-        other => other,
-    }
 }
 
 /// A detected community: members in canonical node order plus the weighted
@@ -353,7 +325,7 @@ pub fn detect(g: &UnionGraph) -> Vec<usize> {
     // retained as a self-loop so the community level cannot merge two dense
     // groups across a weak bridge (without it, any bare connection is a
     // modularity-positive merge).
-    let mut super_of: HashMap<usize, usize> = HashMap::new();
+    let mut super_of: FxHashMap<usize, usize> = FxHashMap::default();
     let mut order: Vec<usize> = Vec::new();
     for &c in &node_comm {
         if let Entry::Vacant(e) = super_of.entry(c) {
@@ -559,7 +531,7 @@ mod tests {
     }
 
     fn dkey(id: i64) -> NodeKey {
-        ("decision".to_string(), id.to_string())
+        NodeKey::new_int(NodeKind::Decision, id)
     }
 
     /// Union position of a node key: `nodes` is sorted, so binary search is
@@ -623,7 +595,7 @@ mod tests {
         let expected = 0.5 + 3.0 * co_weight(1);
         let i1 = gpos(&g, &dkey(1));
         let i2 = gpos(&g, &dkey(2));
-        let ip = gpos(&g, &("progress_entry".to_string(), "1".to_string()));
+        let ip = gpos(&g, &NodeKey::new_int(NodeKind::ProgressEntry, 1));
         assert!((pair_strength(&g, i1, i2) - expected).abs() < 1e-9);
         // progress entry is excluded from co-commit so it does not form cliques.
         assert_eq!(pair_strength(&g, i1, ip), 0.0);
@@ -708,7 +680,7 @@ mod tests {
 
         let base = load(&conn).unwrap();
         let g = union_graph(&conn, &base, &OverlayWeights::default()).unwrap();
-        let key = |kind: &str, id: &str| (kind.to_string(), id.to_string());
+        let key = |kind: &str, id: &str| NodeKey::from_strs(kind, id);
         let strength = |a: &NodeKey, b: &NodeKey| pair_strength(&g, gpos(&g, a), gpos(&g, b));
         // The true endpoint pairs carry the declared weights.
         assert!((strength(&key("decision", "1"), &key("system_pattern", "1")) - 1.0).abs() < 1e-9);
@@ -745,9 +717,7 @@ mod tests {
         assert!(
             (pair_strength(&g, gpos(&g, &dkey(1)), gpos(&g, &dkey(2))) - expected).abs() < 1e-9
         );
-        assert!(!g
-            .nodes
-            .contains(&("decision".to_string(), "99".to_string())));
+        assert!(!g.nodes.contains(&dkey(99)));
     }
 
     #[test]

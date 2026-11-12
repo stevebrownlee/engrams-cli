@@ -189,6 +189,12 @@ pub fn lookup(name: &str) -> Option<&'static RelSpec> {
     RELS.iter().find(|r| r.canonical == name)
 }
 
+/// Look up a known derived-inverse relationship name as a static slice.
+pub fn lookup_inverse(name: &str) -> Option<&'static str> {
+    RELS.iter()
+        .find_map(|r| r.inverse.filter(|&inv| inv == name))
+}
+
 fn lookup_static(name: &str) -> Option<(&'static str, bool)> {
     if let Some(spec) = lookup(name) {
         return Some((spec.canonical, false));

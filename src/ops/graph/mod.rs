@@ -6,7 +6,7 @@ pub mod model;
 pub mod rebuild;
 pub mod rel;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
@@ -14,8 +14,9 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::cli::GraphCmd;
+use crate::models::{FxHashMap, FxHashSet};
 
-use model::NodeKey;
+use model::{NodeId, NodeKey, NodeKind};
 
 pub fn handle(conn: &mut Connection, cmd: GraphCmd, root: Option<&Path>) -> Result<Value> {
     match cmd {
@@ -69,13 +70,10 @@ pub fn parse_node(s: &str) -> Result<NodeKey> {
     if ty.is_empty() || id.is_empty() {
         anyhow::bail!("invalid node reference '{}' (expected type:id)", s);
     }
-    let ty = match ty {
-        "pattern" | "system-pattern" | "system_pattern" => "system_pattern",
-        "progress" | "progress-entry" | "progress_entry" => "progress_entry",
-        "custom" | "custom-data" | "custom_data" => "custom_data",
-        other => other,
-    };
-    Ok((ty.to_string(), id.to_string()))
+    Ok(NodeKey {
+        kind: NodeKind::from_alias(ty),
+        id: NodeId::from(id),
+    })
 }
 
 fn stats(conn: &Connection) -> Result<Value> {
@@ -86,17 +84,17 @@ fn stats(conn: &Connection) -> Result<Value> {
     // repo's byte-determinism standard (scan-twice-identical) forbids
     // per-process hash ordering.
     let mut nodes_by_type: BTreeMap<&str, usize> = BTreeMap::new();
-    for (kind, _) in &g.nodes {
-        *nodes_by_type.entry(kind.as_str()).or_insert(0) += 1;
+    for key in &g.nodes {
+        *nodes_by_type.entry(key.kind_str()).or_insert(0) += 1;
     }
     let mut edges_by_rel: BTreeMap<&str, usize> = BTreeMap::new();
     let mut edges_by_origin: BTreeMap<&str, usize> = BTreeMap::new();
     for e in &g.edges {
-        *edges_by_rel.entry(e.rel.as_str()).or_insert(0) += 1;
-        *edges_by_origin.entry(e.origin.as_str()).or_insert(0) += 1;
+        *edges_by_rel.entry(e.rel.as_ref()).or_insert(0) += 1;
+        *edges_by_origin.entry(e.origin.as_ref()).or_insert(0) += 1;
     }
 
-    let components: HashSet<usize> = g.components().into_iter().collect();
+    let components: FxHashSet<usize> = g.components().into_iter().collect();
 
     Ok(json!({
         "nodes": {
@@ -123,21 +121,21 @@ struct CodeInfo {
     line_count: Option<i64>,
 }
 
-/// code_nodes id-string → info, for human-readable query output.
-fn code_paths(conn: &Connection) -> Result<HashMap<String, CodeInfo>> {
+/// code_nodes id → info, for human-readable query output.
+fn code_paths(conn: &Connection) -> Result<FxHashMap<i64, CodeInfo>> {
     let mut stmt = conn.prepare(
         "SELECT id, path, symbols, module_doc, line_count FROM code_nodes WHERE kind = 'file'",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
-            row.get::<_, i64>(0)?.to_string(),
+            row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, Option<String>>(2)?,
             row.get::<_, Option<String>>(3)?,
             row.get::<_, Option<i64>>(4)?,
         ))
     })?;
-    let mut map = HashMap::new();
+    let mut map = FxHashMap::default();
     for r in rows {
         let (k, path, symbols, module_doc, line_count) = r?;
         map.insert(
@@ -155,19 +153,21 @@ fn code_paths(conn: &Connection) -> Result<HashMap<String, CodeInfo>> {
 
 /// `{"node": "code:5", "path": "src/main.rs", ...}` — enrichment fields for
 /// code nodes so strategy queries can describe a file without reading it.
-fn node_json(key: &NodeKey, paths: &HashMap<String, CodeInfo>) -> Value {
+fn node_json(key: &NodeKey, paths: &FxHashMap<i64, CodeInfo>) -> Value {
     let mut v = json!({"node": model::fmt_node(key)});
-    if key.0 == "code" {
-        if let Some(info) = paths.get(&key.1) {
-            v["path"] = json!(info.path);
-            if let Some(s) = &info.symbols {
-                v["symbols"] = s.clone();
-            }
-            if let Some(d) = &info.module_doc {
-                v["module_doc"] = json!(d);
-            }
-            if let Some(n) = info.line_count {
-                v["line_count"] = json!(n);
+    if key.kind == NodeKind::Code {
+        if let Some(code_id) = key.id.as_int() {
+            if let Some(info) = paths.get(&code_id) {
+                v["path"] = json!(info.path);
+                if let Some(s) = &info.symbols {
+                    v["symbols"] = s.clone();
+                }
+                if let Some(d) = &info.module_doc {
+                    v["module_doc"] = json!(d);
+                }
+                if let Some(n) = info.line_count {
+                    v["line_count"] = json!(n);
+                }
             }
         }
     }
@@ -184,10 +184,11 @@ fn central(conn: &Connection, limit: i64, node_type: Option<String>) -> Result<V
             .partial_cmp(&ranks[*a])
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    let filter_kind = node_type.as_deref().map(NodeKind::from_alias);
     let mut out = Vec::new();
     for i in order {
-        if let Some(t) = &node_type {
-            if &g.nodes[i].0 != t {
+        if let Some(ref k) = filter_kind {
+            if &g.nodes[i].kind != k {
                 continue;
             }
         }
@@ -208,7 +209,7 @@ fn clusters(conn: &Connection, limit: i64) -> Result<Value> {
     let g = model::load(conn)?;
     let paths = code_paths(conn)?;
     let comps = g.components();
-    let mut by_comp: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut by_comp: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
     for (i, c) in comps.iter().enumerate() {
         by_comp.entry(*c).or_default().push(i);
     }
@@ -310,7 +311,7 @@ fn chain(
     };
     let g = model::load(conn)?;
     if !g.contains(&key) {
-        anyhow::bail!("unknown node '{}:{}", key.0, key.1);
+        anyhow::bail!("unknown node '{}'", model::fmt_node(&key));
     }
     let paths = code_paths(conn)?;
     let reachable = g.transitive_reachable(&key, rel);
@@ -379,12 +380,20 @@ fn edge_description(
     down: bool,
 ) -> Result<Value> {
     let (src, tgt) = if down { (a, b) } else { (b, a) };
+    let mut src_buf = [0u8; 20];
+    let mut tgt_buf = [0u8; 20];
     let desc = conn
         .query_row(
             "SELECT description FROM context_links \
              WHERE relationship_type = ?1 AND source_item_type = ?2 AND source_item_id = ?3 \
              AND target_item_type = ?4 AND target_item_id = ?5",
-            rusqlite::params![rel, src.0, src.1, tgt.0, tgt.1],
+            rusqlite::params![
+                rel,
+                src.kind_str(),
+                src.id_str(&mut src_buf),
+                tgt.kind_str(),
+                tgt.id_str(&mut tgt_buf),
+            ],
             |r| r.get::<_, Option<String>>(0),
         )
         .optional()?

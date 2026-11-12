@@ -67,19 +67,10 @@ pub fn query_score_expr(ts_col: &str, imp_col: &str) -> String {
 
 /// Read-time consolidation confidence (v0.11.0 tier-2): stored confidence
 /// decayed exponentially from its last confirmation. Reuses `LAMBDA`
-/// (60-day half-life) per spec §4.2. A NULL `last_confirmed_at` anchors
-/// decay at the creation `timestamp`. Clamped to [0, 1]; negative ages
-/// (clock skew) are treated as 0.
-pub fn effective_confidence(
-    confidence: f64,
-    last_confirmed_at: Option<&str>,
-    timestamp: &str,
-) -> f64 {
-    effective_confidence_at(confidence, last_confirmed_at, timestamp, Utc::now())
-}
-
-/// Like [`effective_confidence`], accepting a caller-supplied `now` so row loops
-/// compute `Utc::now()` once per command instead of once per row.
+/// (60-day half-life) per spec §4.2. A NULL `last_accessed_at` anchors
+/// decay at `created_at`. Clamped to [0, 1]; negative ages (clock skew)
+/// are treated as 0. Accepts a caller-supplied `now` so row loops compute
+/// `Utc::now()` once per command instead of once per row.
 pub fn effective_confidence_at(
     confidence: f64,
     last_accessed_at: Option<&str>,

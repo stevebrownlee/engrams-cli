@@ -10,9 +10,10 @@ use anyhow::Result;
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
 use std::path::Path;
 
+use crate::models::{FxHashMap, FxHashSet};
 use crate::ops::git;
 
 use super::code;
@@ -23,11 +24,11 @@ fn now() -> String {
 }
 
 pub struct DerivedEdge {
-    pub src_type: String,
+    pub src_type: Cow<'static, str>,
     pub src_id: String,
-    pub tgt_type: String,
+    pub tgt_type: Cow<'static, str>,
     pub tgt_id: String,
-    pub rel: String,
+    pub rel: Cow<'static, str>,
     pub weight: f64,
 }
 
@@ -42,11 +43,21 @@ const INSERT_DERIVED: &str = "INSERT OR IGNORE INTO context_links \
      VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, 'derived', ?7, ?8)";
 
 fn insert_edges(conn: &Connection, source: &str, edges: &[DerivedEdge], ts: &str) -> Result<()> {
+    if edges.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(INSERT_DERIVED)?;
     for e in edges {
-        conn.execute(
-            INSERT_DERIVED,
-            params![e.src_type, e.src_id, e.tgt_type, e.tgt_id, e.rel, ts, source, e.weight],
-        )?;
+        stmt.execute(params![
+            e.src_type.as_ref(),
+            e.src_id,
+            e.tgt_type.as_ref(),
+            e.tgt_id,
+            e.rel.as_ref(),
+            ts,
+            source,
+            e.weight
+        ])?;
     }
     Ok(())
 }
@@ -68,23 +79,33 @@ impl EdgeSource for AnchorSource<'_> {
         let ts = now();
         let mut stmt =
             conn.prepare("SELECT item_type, item_id, path FROM item_anchors ORDER BY id ASC")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut edges = Vec::new();
-        for r in rows {
-            let (item_type, item_id, path) = r?;
-            let fid = code::upsert_file(conn, &path, &ts, self.root)?;
+        let rows: Vec<(String, i64, String)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+
+        let mut file_ids: FxHashMap<String, i64> = FxHashMap::default();
+        let mut edges = Vec::with_capacity(rows.len());
+        for (item_type, item_id, path) in rows {
+            let fid = if let Some(&cached) = file_ids.get(path.as_str()) {
+                cached
+            } else {
+                let id = code::upsert_file(conn, &path, &ts, self.root)?;
+                file_ids.insert(path, id);
+                id
+            };
             edges.push(DerivedEdge {
-                src_type: item_type,
+                src_type: Cow::Owned(item_type),
                 src_id: item_id.to_string(),
-                tgt_type: "code".to_string(),
+                tgt_type: Cow::Borrowed("code"),
                 tgt_id: fid.to_string(),
-                rel: "anchored_to".to_string(),
+                rel: Cow::Borrowed("anchored_to"),
                 weight: 1.0,
             });
         }
@@ -99,8 +120,8 @@ impl EdgeSource for AnchorSource<'_> {
 struct KnowledgeItem {
     kind: &'static str,
     id: i64,
-    anchors: HashSet<String>,
-    tags: HashSet<String>,
+    anchors: FxHashSet<String>,
+    tags: FxHashSet<String>,
 }
 
 fn load_knowledge_items(conn: &Connection) -> Result<Vec<KnowledgeItem>> {
@@ -118,29 +139,26 @@ fn load_knowledge_items(conn: &Connection) -> Result<Vec<KnowledgeItem>> {
             items.push(KnowledgeItem {
                 kind,
                 id,
-                anchors: HashSet::new(),
+                anchors: FxHashSet::default(),
                 tags: crate::models::parse_tags(tags.as_deref())
                     .into_iter()
                     .collect(),
             });
         }
     }
-    let mut idx: HashMap<(&str, i64), usize> = HashMap::new();
+    let mut idx: FxHashMap<(&str, i64), usize> =
+        FxHashMap::with_capacity_and_hasher(items.len(), Default::default());
     for (i, item) in items.iter().enumerate() {
         idx.insert((item.kind, item.id), i);
     }
     let mut stmt =
         conn.prepare("SELECT item_type, item_id, path FROM item_anchors ORDER BY id ASC")?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    for r in rows {
-        let (item_type, item_id, path) = r?;
-        if let Some(&i) = idx.get(&(item_type.as_str(), item_id)) {
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let item_type = row.get_ref(0)?.as_str()?;
+        let item_id: i64 = row.get(1)?;
+        if let Some(&i) = idx.get(&(item_type, item_id)) {
+            let path: String = row.get(2)?;
             items[i].anchors.insert(path);
         }
     }
@@ -163,11 +181,11 @@ fn coanchor_edges(a: &KnowledgeItem, b: &KnowledgeItem) -> Option<DerivedEdge> {
         (b, a)
     };
     Some(DerivedEdge {
-        src_type: first.kind.to_string(),
+        src_type: Cow::Borrowed(first.kind),
         src_id: first.id.to_string(),
-        tgt_type: second.kind.to_string(),
+        tgt_type: Cow::Borrowed(second.kind),
         tgt_id: second.id.to_string(),
-        rel: "relates_to".to_string(),
+        rel: Cow::Borrowed("relates_to"),
         weight,
     })
 }
@@ -181,12 +199,37 @@ impl EdgeSource for CoAnchorSource {
 
     fn emit(&self, conn: &Connection) -> Result<Vec<DerivedEdge>> {
         let items = load_knowledge_items(conn)?;
-        let mut edges = Vec::new();
-        for i in 0..items.len() {
-            for j in (i + 1)..items.len() {
-                if let Some(e) = coanchor_edges(&items[i], &items[j]) {
-                    edges.push(e);
+        let mut by_anchor: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        let mut by_tag: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        for (idx, item) in items.iter().enumerate() {
+            for anchor in &item.anchors {
+                by_anchor.entry(anchor.as_str()).or_default().push(idx);
+            }
+            for tag in &item.tags {
+                by_tag.entry(tag.as_str()).or_default().push(idx);
+            }
+        }
+
+        let mut candidates: FxHashSet<(usize, usize)> = FxHashSet::default();
+        for postings in by_anchor.values().chain(by_tag.values()) {
+            for a in 0..postings.len() {
+                let ia = postings[a];
+                for &ib in &postings[(a + 1)..] {
+                    let (lo, hi) = if ia < ib { (ia, ib) } else { (ib, ia) };
+                    if lo != hi {
+                        candidates.insert((lo, hi));
+                    }
                 }
+            }
+        }
+
+        let mut ordered: Vec<(usize, usize)> = candidates.into_iter().collect();
+        ordered.sort_unstable();
+
+        let mut edges = Vec::new();
+        for (i, j) in ordered {
+            if let Some(e) = coanchor_edges(&items[i], &items[j]) {
+                edges.push(e);
             }
         }
         Ok(edges)
@@ -213,43 +256,59 @@ impl EdgeSource for CoChangeSource<'_> {
         let groups = git::commit_file_groups(self.root, self.since.as_deref(), self.max_commits)?;
         let toplevel = git::toplevel(self.root).unwrap_or_default();
         let ts = now();
-        let mut pair_counts: HashMap<(i64, i64), i64> = HashMap::new();
+        let mut file_ids: FxHashMap<String, Option<i64>> = FxHashMap::default();
+        let mut pair_counts: FxHashMap<(i64, i64), i64> = FxHashMap::default();
+        let mut ids: Vec<i64> = Vec::new();
+        let mut seen: FxHashSet<&str> = FxHashSet::default();
+
         for group in &groups {
-            let mut ids: Vec<i64> = Vec::new();
-            let mut seen: HashSet<&str> = HashSet::new();
+            ids.clear();
+            seen.clear();
             for path in group {
                 if !seen.insert(path.as_str()) {
                     continue;
                 }
-                // Vendored / generated / tool-internal files are not codebase
-                // topology (committed node_modules, dist output, lockfiles).
-                if code::is_generated(path) {
-                    continue;
+                let fid_opt = if let Some(&cached) = file_ids.get(path.as_str()) {
+                    cached
+                } else {
+                    // Vendored / generated / tool-internal files and deleted paths
+                    // never materialize as code nodes; cache `None` so hot history
+                    // paths skip repeat filesystem checks and upserts.
+                    let computed = if code::is_generated(path)
+                        || (!toplevel.is_empty()
+                            && !std::path::Path::new(&toplevel).join(path).exists())
+                    {
+                        None
+                    } else {
+                        Some(code::upsert_file(conn, path, &ts, Some(self.root))?)
+                    };
+                    file_ids.insert(path.clone(), computed);
+                    computed
+                };
+                if let Some(fid) = fid_opt {
+                    ids.push(fid);
                 }
-                // Only files that still exist on disk become nodes/edges.
-                if !toplevel.is_empty() && !std::path::Path::new(&toplevel).join(path).exists() {
-                    continue;
-                }
-                ids.push(code::upsert_file(conn, path, &ts, Some(self.root))?);
             }
             ids.sort_unstable();
+            ids.dedup();
             for i in 0..ids.len() {
                 for j in (i + 1)..ids.len() {
                     *pair_counts.entry((ids[i], ids[j])).or_insert(0) += 1;
                 }
             }
         }
+
         let mut pairs: Vec<((i64, i64), i64)> = pair_counts.into_iter().collect();
-        pairs.sort();
+        pairs.sort_unstable();
         let edges = pairs
             .into_iter()
             .filter(|(_, count)| *count >= self.min_cochange)
             .map(|((a, b), count)| DerivedEdge {
-                src_type: "code".to_string(),
+                src_type: Cow::Borrowed("code"),
                 src_id: a.to_string(),
-                tgt_type: "code".to_string(),
+                tgt_type: Cow::Borrowed("code"),
                 tgt_id: b.to_string(),
-                rel: "co_changes".to_string(),
+                rel: Cow::Borrowed("co_changes"),
                 weight: count as f64,
             })
             .collect();
@@ -282,11 +341,11 @@ fn inverse_edge(
     let spec = rel::lookup(rel_name)?;
     let inverse = spec.inverse?;
     Some(DerivedEdge {
-        src_type: tgt_type.to_string(),
+        src_type: Cow::Owned(tgt_type.to_string()),
         src_id: tgt_id.to_string(),
-        tgt_type: src_type.to_string(),
+        tgt_type: Cow::Owned(src_type.to_string()),
         tgt_id: src_id.to_string(),
-        rel: inverse.to_string(),
+        rel: Cow::Borrowed(inverse),
         weight,
     })
 }
@@ -303,21 +362,16 @@ impl EdgeSource for InverseEdgeSource {
             "SELECT source_item_type, source_item_id, target_item_type, target_item_id, relationship_type, weight \
              FROM context_links WHERE origin = 'manual' ORDER BY id ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, f64>(5)?,
-            ))
-        })?;
         let mut edges = Vec::new();
-        for r in rows {
-            let (src_type, src_id, tgt_type, tgt_id, rel_name, weight) = r?;
-            if let Some(e) = inverse_edge(&src_type, &src_id, &tgt_type, &tgt_id, &rel_name, weight)
-            {
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let src_type = row.get_ref(0)?.as_str()?;
+            let src_id = row.get_ref(1)?.as_str()?;
+            let tgt_type = row.get_ref(2)?.as_str()?;
+            let tgt_id = row.get_ref(3)?.as_str()?;
+            let rel_name = row.get_ref(4)?.as_str()?;
+            let weight: f64 = row.get(5)?;
+            if let Some(e) = inverse_edge(src_type, src_id, tgt_type, tgt_id, rel_name, weight) {
                 edges.push(e);
             }
         }
@@ -335,32 +389,42 @@ pub struct RebuildOpts {
     pub max_commits: i64,
 }
 
+fn run_source<S: EdgeSource>(
+    conn: &Connection,
+    source: S,
+    ts: &str,
+    edges_by_source: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
+    let edges = source.emit(conn)?;
+    let name = source.name();
+    insert_edges(conn, name, &edges, ts)?;
+    edges_by_source.insert(name.to_string(), json!(edges.len()));
+    Ok(())
+}
+
 pub fn rebuild(conn: &mut Connection, opts: &RebuildOpts, root: Option<&Path>) -> Result<Value> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM context_links WHERE origin = 'derived'", [])?;
 
-    let mut sources: Vec<Box<dyn EdgeSource + '_>> = vec![
-        Box::new(AnchorSource { root }),
-        Box::new(CoAnchorSource),
-        Box::new(InverseEdgeSource),
-    ];
-    if !opts.no_git {
-        if let Some(r) = root {
-            sources.push(Box::new(CoChangeSource {
-                root: r,
-                since: None,
-                max_commits: opts.max_commits.max(0) as usize,
-                min_cochange: opts.min_cochange,
-            }));
-        }
-    }
-
     let ts = now();
     let mut edges_by_source = serde_json::Map::new();
-    for source in &sources {
-        let edges = source.emit(&tx)?;
-        insert_edges(&tx, source.name(), &edges, &ts)?;
-        edges_by_source.insert(source.name().to_string(), json!(edges.len()));
+    run_source(&tx, AnchorSource { root }, &ts, &mut edges_by_source)?;
+    run_source(&tx, CoAnchorSource, &ts, &mut edges_by_source)?;
+    run_source(&tx, InverseEdgeSource, &ts, &mut edges_by_source)?;
+    if !opts.no_git {
+        if let Some(r) = root {
+            run_source(
+                &tx,
+                CoChangeSource {
+                    root: r,
+                    since: None,
+                    max_commits: opts.max_commits.max(0) as usize,
+                    min_cochange: opts.min_cochange,
+                },
+                &ts,
+                &mut edges_by_source,
+            )?;
+        }
     }
 
     // Prune code nodes that no derived/manual edge references anymore
@@ -473,28 +537,26 @@ pub fn ingest(
 /// — `rebuild` remains the source of truth for exact weights.
 pub fn touch_item(conn: &Connection, item_type: &str, id: i64, root: Option<&Path>) -> Result<()> {
     let ts = now();
+    let id_str = id.to_string();
     let anchors = crate::ops::anchor::anchors_for(conn, item_type, id)?;
     for path in &anchors {
         let fid = code::upsert_file(conn, path, &ts, root)?;
-        conn.execute(
-            INSERT_DERIVED,
-            params![
-                item_type,
-                id.to_string(),
-                "code",
-                fid.to_string(),
-                "anchored_to",
-                ts,
-                "anchor",
-                1.0
-            ],
-        )?;
+        let mut insert_derived = conn.prepare_cached(INSERT_DERIVED)?;
+        insert_derived.execute(params![
+            item_type,
+            id_str,
+            "code",
+            fid.to_string(),
+            "anchored_to",
+            ts,
+            "anchor",
+            1.0
+        ])?;
     }
 
     // Manual edges touching this item get their canonical inverses
     // materialized, mirroring InverseEdgeSource at rebuild time. Applies to
     // every item type, like the anchor pass above.
-    let id_str = id.to_string();
     let mut stmt = conn.prepare(
         "SELECT source_item_type, source_item_id, target_item_type, target_item_id, relationship_type, weight \
          FROM context_links \
@@ -516,20 +578,29 @@ pub fn touch_item(conn: &Connection, item_type: &str, id: i64, root: Option<&Pat
         })?
         .collect::<rusqlite::Result<_>>()?;
     drop(stmt);
-    for (src_type, src_id, tgt_type, tgt_id, rel_name, weight) in &manual {
-        if let Some(e) = inverse_edge(src_type, src_id, tgt_type, tgt_id, rel_name, *weight) {
-            conn.execute(
-                INSERT_DERIVED,
-                params![e.src_type, e.src_id, e.tgt_type, e.tgt_id, e.rel, ts, "inverse", e.weight],
-            )?;
+    if !manual.is_empty() {
+        let mut insert_derived = conn.prepare_cached(INSERT_DERIVED)?;
+        for (src_type, src_id, tgt_type, tgt_id, rel_name, weight) in &manual {
+            if let Some(e) = inverse_edge(src_type, src_id, tgt_type, tgt_id, rel_name, *weight) {
+                insert_derived.execute(params![
+                    e.src_type.as_ref(),
+                    e.src_id,
+                    e.tgt_type.as_ref(),
+                    e.tgt_id,
+                    e.rel.as_ref(),
+                    ts,
+                    "inverse",
+                    e.weight
+                ])?;
+            }
         }
     }
 
     if item_type != "decision" && item_type != "system_pattern" {
         return Ok(());
     }
-    let my_anchors: HashSet<String> = anchors.into_iter().collect();
-    let my_tags: HashSet<String> = {
+    let my_anchors: FxHashSet<String> = anchors.into_iter().collect();
+    let my_tags: FxHashSet<String> = {
         let table = if item_type == "decision" {
             "decisions"
         } else {
@@ -558,24 +629,23 @@ pub fn touch_item(conn: &Connection, item_type: &str, id: i64, root: Option<&Pat
         anchors: my_anchors,
         tags: my_tags,
     };
-    for other in load_knowledge_items(conn)? {
+    let others = load_knowledge_items(conn)?;
+    let mut insert_derived = conn.prepare_cached(INSERT_DERIVED)?;
+    for other in others {
         if other.kind == item_type && other.id == id {
             continue;
         }
         if let Some(e) = coanchor_edges(&me, &other) {
-            conn.execute(
-                INSERT_DERIVED,
-                params![
-                    e.src_type,
-                    e.src_id,
-                    e.tgt_type,
-                    e.tgt_id,
-                    e.rel,
-                    ts,
-                    "co_anchor",
-                    e.weight
-                ],
-            )?;
+            insert_derived.execute(params![
+                e.src_type.as_ref(),
+                e.src_id,
+                e.tgt_type.as_ref(),
+                e.tgt_id,
+                e.rel.as_ref(),
+                ts,
+                "co_anchor",
+                e.weight
+            ])?;
         }
     }
     Ok(())

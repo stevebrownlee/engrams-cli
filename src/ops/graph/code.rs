@@ -18,7 +18,7 @@ const MAX_DOC_CHARS: usize = 1200;
 pub fn upsert_file(conn: &Connection, path: &str, ts: &str, root: Option<&Path>) -> Result<i64> {
     let cleaned = clean_path(path);
     let (symbols, module_doc, line_count) = scan(&cleaned, root);
-    conn.execute(
+    let mut upsert = conn.prepare_cached(
         "INSERT INTO code_nodes (kind, path, symbol, first_seen, last_seen, symbols, module_doc, line_count) \
          VALUES ('file', ?1, '', ?2, ?2, ?3, ?4, ?5) \
          ON CONFLICT(kind, path, symbol) DO UPDATE SET \
@@ -26,13 +26,12 @@ pub fn upsert_file(conn: &Connection, path: &str, ts: &str, root: Option<&Path>)
            symbols = excluded.symbols, \
            module_doc = excluded.module_doc, \
            line_count = excluded.line_count",
-        params![cleaned, ts, symbols, module_doc, line_count],
     )?;
-    let id: i64 = conn.query_row(
+    upsert.execute(params![cleaned, ts, symbols, module_doc, line_count])?;
+    let mut lookup = conn.prepare_cached(
         "SELECT id FROM code_nodes WHERE kind = 'file' AND path = ?1 AND symbol = ''",
-        params![cleaned],
-        |row| row.get(0),
     )?;
+    let id: i64 = lookup.query_row(params![cleaned], |row| row.get(0))?;
     Ok(id)
 }
 
@@ -190,12 +189,11 @@ fn symbol_regex(ext: &str) -> Option<&'static Regex> {
 #[allow(dead_code)] // lookup seam; ingest uses upsert_file
 pub fn file_id(conn: &Connection, path: &str) -> Result<Option<i64>> {
     let cleaned = clean_path(path);
-    let id = conn
-        .query_row(
-            "SELECT id FROM code_nodes WHERE kind = 'file' AND path = ?1 AND symbol = ''",
-            params![cleaned],
-            |row| row.get(0),
-        )
+    let mut lookup = conn.prepare_cached(
+        "SELECT id FROM code_nodes WHERE kind = 'file' AND path = ?1 AND symbol = ''",
+    )?;
+    let id = lookup
+        .query_row(params![cleaned], |row| row.get(0))
         .optional()?;
     Ok(id)
 }
