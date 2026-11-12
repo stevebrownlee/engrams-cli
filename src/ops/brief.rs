@@ -7,19 +7,39 @@
 /// One code_nodes row: path, symbols JSON, module doc, line count.
 type CodeRow = (String, Option<String>, Option<String>, Option<i64>);
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+use crate::models::{FxHashMap, FxHashSet};
 use crate::ops::graph::parse_node;
 
 const MAX_TEXT: usize = 300;
 const MAX_NEIGHBOR_TEXT: usize = 120;
 const MAX_DOC_CHARS: usize = 200;
 pub const MAX_BRIEF_NEIGHBORS: usize = 20;
+
+fn sort_brief_neighbors(a: &Value, b: &Value) -> Ordering {
+    let a_manual = a["origin"].as_str() == Some("manual");
+    let b_manual = b["origin"].as_str() == Some("manual");
+    b_manual
+        .cmp(&a_manual)
+        .then_with(|| {
+            let aw = a["weight"].as_f64().unwrap_or(1.0);
+            let bw = b["weight"].as_f64().unwrap_or(1.0);
+            bw.partial_cmp(&aw).unwrap_or(Ordering::Equal)
+        })
+        .then_with(|| {
+            a["node"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["node"].as_str().unwrap_or(""))
+        })
+}
 
 pub fn handle(conn: &Connection, target: &str, depth: i64, root: Option<&Path>) -> Result<Value> {
     let key = resolve(conn, target)?;
@@ -31,68 +51,88 @@ pub fn handle(conn: &Connection, target: &str, depth: i64, root: Option<&Path>) 
     // at hop 1, bare refs beyond. Deduplicate by `(kind, id)` and bound both
     // hop-1 neighbors and BFS frontier expansion at `MAX_BRIEF_NEIGHBORS` (Idea 7).
     let is_schema_root = key.0 == "schema";
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut seen: FxHashSet<(String, String)> = FxHashSet::default();
     seen.insert(key.clone());
     let mut frontier: VecDeque<(String, String)> = VecDeque::new();
-    frontier.push_back(key.clone());
     let mut raw_hop1: Vec<Value> = Vec::new();
-    let mut current_depth = 0i64;
+    let mut raw_further: Vec<Value> = Vec::new();
+
+    {
+        let mut step_neighbors = direct_neighbors(conn, &key.0, &key.1)?;
+        if is_schema_root {
+            // Schema members and related schemas are already in `brief.members`
+            // and `brief.related_schemas`; omit both `member_of` and its derived
+            // inverse `has_member` from `neighbors`.
+            step_neighbors
+                .retain(|n| !matches!(n["rel"].as_str(), Some("member_of") | Some("has_member")));
+        }
+        step_neighbors.sort_by(sort_brief_neighbors);
+        for mut n in step_neighbors {
+            let nk = (
+                n["kind"].as_str().unwrap_or_default().to_string(),
+                n["id"].as_str().unwrap_or_default().to_string(),
+            );
+            let should_expand = depth > 1 && frontier.len() < MAX_BRIEF_NEIGHBORS;
+            if should_expand {
+                if !seen.insert(nk.clone()) {
+                    continue;
+                }
+                frontier.push_back(nk);
+            } else if !seen.insert(nk) {
+                continue;
+            }
+            n["hop"] = json!(1);
+            raw_hop1.push(n);
+        }
+    }
+
+    let mut current_depth = 1i64;
     while !frontier.is_empty() && current_depth < depth {
         current_depth += 1;
         let layer: Vec<(String, String)> = frontier.drain(..).collect();
         for (ty, id) in &layer {
+            let via = format!("{ty}:{id}");
             let mut step_neighbors = direct_neighbors(conn, ty, id)?;
-            if current_depth == 1 && is_schema_root {
-                // Schema members and related schemas are already in `brief.members`
-                // and `brief.related_schemas`; omit both `member_of` and its derived
-                // inverse `has_member` from `neighbors`.
-                step_neighbors.retain(|n| {
-                    !matches!(n["rel"].as_str(), Some("member_of") | Some("has_member"))
-                });
-            }
-            // Sort manual links and higher-weight edges first before deduplicating.
-            step_neighbors.sort_by(|a, b| {
-                let a_manual = a["origin"].as_str() == Some("manual");
-                let b_manual = b["origin"].as_str() == Some("manual");
-                b_manual
-                    .cmp(&a_manual)
-                    .then_with(|| {
-                        let aw = a["weight"].as_f64().unwrap_or(1.0);
-                        let bw = b["weight"].as_f64().unwrap_or(1.0);
-                        bw.partial_cmp(&aw).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .then_with(|| {
-                        a["node"]
-                            .as_str()
-                            .unwrap_or("")
-                            .cmp(b["node"].as_str().unwrap_or(""))
-                    })
-            });
+            step_neighbors.sort_by(sort_brief_neighbors);
             let mut expanded_this_node = 0usize;
-            for n in step_neighbors {
+            for mut n in step_neighbors {
                 let nk = (
                     n["kind"].as_str().unwrap_or_default().to_string(),
                     n["id"].as_str().unwrap_or_default().to_string(),
                 );
-                if !seen.insert(nk.clone()) {
-                    continue;
-                }
-                if current_depth == 1 {
-                    raw_hop1.push(n);
-                }
-                if current_depth < depth && expanded_this_node < MAX_BRIEF_NEIGHBORS {
+                let can_expand = current_depth < depth && expanded_this_node < MAX_BRIEF_NEIGHBORS;
+                if can_expand {
+                    if !seen.insert(nk.clone()) {
+                        continue;
+                    }
                     frontier.push_back(nk);
                     expanded_this_node += 1;
+                } else if !seen.insert(nk) {
+                    continue;
                 }
+                raw_further.push(json!({
+                    "hop": current_depth,
+                    "node": n["node"].take(),
+                    "kind": n["kind"].take(),
+                    "id": n["id"].take(),
+                    "rel": n["rel"].take(),
+                    "direction": n["direction"].take(),
+                    "via": via,
+                }));
             }
         }
     }
-    let total_neighbors = raw_hop1.len();
-    let neighbors_truncated = total_neighbors > MAX_BRIEF_NEIGHBORS;
+    let hop1_total = raw_hop1.len();
+    let further_total = raw_further.len();
+    let total_neighbors = hop1_total + further_total;
+    let neighbors_truncated =
+        hop1_total > MAX_BRIEF_NEIGHBORS || further_total > MAX_BRIEF_NEIGHBORS;
     raw_hop1.truncate(MAX_BRIEF_NEIGHBORS);
+    // Batched enrichment: one query per node type, only on hop-1 neighbors.
+    enrich_neighbors(conn, &mut raw_hop1)?;
+    raw_further.truncate(MAX_BRIEF_NEIGHBORS);
     let mut neighbors = raw_hop1;
-    // Batched enrichment: one query per node type, not one per neighbor.
-    enrich_neighbors(conn, &mut neighbors)?;
+    neighbors.extend(raw_further);
 
     // Reinforce-on-read: a brief counts as retrieval of the item.
     match key.0.as_str() {
@@ -181,59 +221,32 @@ fn resolve(conn: &Connection, target: &str) -> Result<(String, String)> {
 }
 
 fn node_exists(conn: &Connection, key: &(String, String)) -> Result<bool> {
-    let found: Option<String> = match key.0.as_str() {
-        "decision" => conn
-            .query_row(
-                "SELECT uuid FROM decisions WHERE id = ?1",
-                [&key.1],
-                |r| r.get(0),
-            )
-            .ok(),
-        "system_pattern" => conn
-            .query_row(
-                "SELECT uuid FROM system_patterns WHERE id = ?1",
-                [&key.1],
-                |r| r.get(0),
-            )
-            .ok(),
-        "progress_entry" => conn
-            .query_row(
-                "SELECT uuid FROM progress_entries WHERE id = ?1",
-                [&key.1],
-                |r| r.get(0),
-            )
-            .ok(),
-        "custom_data" => conn
-            .query_row(
-                "SELECT key FROM custom_data WHERE id = ?1",
-                [&key.1],
-                |r| r.get(0),
-            )
-            .ok(),
-        "code" => conn
-            .query_row(
-                "SELECT path FROM code_nodes WHERE id = ?1",
-                [&key.1],
-                |r| r.get(0),
-            )
-            .ok(),
-        "schema" => conn
-            .query_row(
-                "SELECT name FROM schemas WHERE id = ?1",
-                [&key.1],
-                |r| r.get(0),
-            )
-            .ok(),
+    if key.0 == "pr" {
         // PR "nodes" are context_links rows; the id is the URL itself.
-        "pr" => conn
+        let found = conn
             .query_row(
-                "SELECT target_item_id FROM context_links WHERE target_item_type = 'pr' AND target_item_id = ?1 LIMIT 1",
+                "SELECT 1 FROM context_links WHERE target_item_type = 'pr' AND target_item_id = ?1 LIMIT 1",
                 [&key.1],
-                |r| r.get(0),
+                |r| r.get::<_, i64>(0),
             )
-            .ok(),
-        _ => None,
+            .optional()?;
+        return Ok(found.is_some());
+    }
+    let sql = match key.0.as_str() {
+        "decision" => "SELECT 1 FROM decisions WHERE id = ?1",
+        "system_pattern" => "SELECT 1 FROM system_patterns WHERE id = ?1",
+        "progress_entry" => "SELECT 1 FROM progress_entries WHERE id = ?1",
+        "custom_data" => "SELECT 1 FROM custom_data WHERE id = ?1",
+        "code" => "SELECT 1 FROM code_nodes WHERE id = ?1",
+        "schema" => "SELECT 1 FROM schemas WHERE id = ?1",
+        _ => return Ok(false),
     };
+    let Ok(idv) = key.1.parse::<i64>() else {
+        return Ok(false);
+    };
+    let found = conn
+        .query_row(sql, [idv], |r| r.get::<_, i64>(0))
+        .optional()?;
     Ok(found.is_some())
 }
 
@@ -282,7 +295,7 @@ fn node_payload(conn: &Connection, key: &(String, String), root: Option<&Path>) 
                 "importance": row.7,
                 "commit_sha": row.8,
                 "pr_urls": crate::ops::pr::pr_urls_for(conn, ty, idv)?,
-                "anchors": anchor_paths(conn, ty, id)?,
+                "anchors": crate::ops::anchor::anchors_for(conn, ty, idv)?,
             });
             // Staleness drift (2.3): trust signal — were the anchored files
             // committed after this decision? Null (absent) when no signal.
@@ -332,16 +345,23 @@ fn node_payload(conn: &Connection, key: &(String, String), root: Option<&Path>) 
                 "severity": row.5,
                 "confidence": row.6,
                 "pr_urls": crate::ops::pr::pr_urls_for(conn, ty, idv)?,
-                "anchors": anchor_paths(conn, ty, id)?,
+                "anchors": crate::ops::anchor::anchors_for(conn, ty, idv)?,
             }))
         }
         "progress_entry" => {
             let idv: i64 = id.parse().context("bad progress id")?;
-            let row: (String, String, String, Option<String>) = conn
+            let row: (String, String, String, Option<i64>) = conn
                 .query_row(
                     "SELECT status, description, timestamp, parent_id FROM progress_entries WHERE id = ?1",
                     [idv],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<i64>>(3)?,
+                        ))
+                    },
                 )
                 .optional()?
                 .context(format!("progress entry {} not found", id))?;
@@ -350,7 +370,7 @@ fn node_payload(conn: &Connection, key: &(String, String), root: Option<&Path>) 
                 "description": clamp_opt(Some(row.1.as_str()), MAX_TEXT),
                 "timestamp": row.2,
                 "parent_id": row.3,
-                "anchors": anchor_paths(conn, ty, id)?,
+                "anchors": crate::ops::anchor::anchors_for(conn, ty, idv)?,
             }))
         }
         "custom_data" => {
@@ -458,11 +478,12 @@ fn enrich_neighbors(conn: &Connection, neighbors: &mut [Value]) -> Result<()> {
 
     // Single-text-column batch shared by the three knowledge types.
     let name_map =
-        |conn: &Connection, sql: &str, ids: &[(i64, usize)]| -> Result<HashMap<i64, String>> {
-            let mut found: HashMap<i64, String> = HashMap::with_capacity(ids.len());
+        |conn: &Connection, sql: &str, ids: &[(i64, usize)]| -> Result<FxHashMap<i64, String>> {
+            let mut found: FxHashMap<i64, String> = FxHashMap::default();
             if ids.is_empty() {
                 return Ok(found);
             }
+            found.reserve(ids.len());
             let mut stmt = conn.prepare(sql)?;
             let id_refs: Vec<&i64> = ids.iter().map(|(id, _)| id).collect();
             let rows = stmt.query_map(rusqlite::params_from_iter(id_refs), |r| {
@@ -491,14 +512,14 @@ fn enrich_neighbors(conn: &Connection, neighbors: &mut [Value]) -> Result<()> {
     }
     {
         let ph = crate::ops::sql_placeholders(pat.len());
-        let found = name_map(
+        let mut found = name_map(
             conn,
             &format!("SELECT id, name FROM system_patterns WHERE id IN ({ph})"),
             &pat,
         )?;
         for (idv, i) in &pat {
-            if let Some(s) = found.get(idv) {
-                neighbors[*i]["name"] = json!(s);
+            if let Some(s) = found.remove(idv) {
+                neighbors[*i]["name"] = Value::String(s);
             }
         }
     }
@@ -531,14 +552,15 @@ fn enrich_neighbors(conn: &Connection, neighbors: &mut [Value]) -> Result<()> {
                 r.get::<_, Option<i64>>(4)?,
             ))
         })?;
-        let mut found: HashMap<i64, CodeRow> = HashMap::with_capacity(code.len());
+        let mut found: FxHashMap<i64, CodeRow> = FxHashMap::default();
+        found.reserve(code.len());
         for row in rows {
             let row = row?;
             found.insert(row.0, (row.1, row.2, row.3, row.4));
         }
         for (idv, i) in &code {
-            if let Some((path, symbols, doc, lines)) = found.get(idv) {
-                neighbors[*i]["path"] = json!(path);
+            if let Some((path, symbols, doc, lines)) = found.remove(idv) {
+                neighbors[*i]["path"] = Value::String(path);
                 if let Some(s) = symbols
                     .as_deref()
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
@@ -546,7 +568,7 @@ fn enrich_neighbors(conn: &Connection, neighbors: &mut [Value]) -> Result<()> {
                     neighbors[*i]["symbols"] = s;
                 }
                 if let Some(d) = doc {
-                    neighbors[*i]["module_doc"] = json!(clamp(d, MAX_DOC_CHARS));
+                    neighbors[*i]["module_doc"] = json!(clamp(&d, MAX_DOC_CHARS));
                 }
                 if let Some(l) = lines {
                     neighbors[*i]["line_count"] = json!(l);
@@ -555,17 +577,6 @@ fn enrich_neighbors(conn: &Connection, neighbors: &mut [Value]) -> Result<()> {
         }
     }
     Ok(())
-}
-fn anchor_paths(conn: &Connection, ty: &str, id: &str) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT path FROM item_anchors WHERE item_type = ?1 AND item_id = ?2 ORDER BY id ASC",
-    )?;
-    let rows = stmt.query_map([ty, id], |r| r.get::<_, String>(0))?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(r?);
-    }
-    Ok(out)
 }
 
 fn clamp(s: &str, max: usize) -> String {

@@ -74,14 +74,16 @@ pub fn handle(
         let rows = stmt.query_map(rusqlite::params_from_iter(p), |row| {
             let summary: String = row.get(1)?;
             let details: Option<String> = row.get(6)?;
+            let full_val =
+                full.then(|| json!({"summary": &summary, "implementation_details": details}));
             Ok(QueryResult {
                 r#type: "decision".to_string(),
                 id: row.get(0)?,
-                title: summary.clone(),
+                title: summary,
                 snippet: row.get(2)?,
                 timestamp: row.get(3)?,
                 score: row.get(5)?,
-                full: full.then(|| json!({"summary": summary, "implementation_details": details})),
+                full: full_val,
             })
         })?;
         for r in rows {
@@ -224,10 +226,11 @@ pub fn handle(
         // exists only when the centroid tier actually hit (AC-7 conformance).
         let mut out = serde_json::Map::new();
         out.insert("results".to_string(), json!([]));
+        let guidance = miss_guidance(conn, &query, &centroid_hits)?;
         if !centroid_hits.is_empty() {
             out.insert("schema_matches".to_string(), Value::Array(centroid_hits));
         }
-        out.insert("miss_guidance".to_string(), miss_guidance(conn, &query)?);
+        out.insert("miss_guidance".to_string(), guidance);
         return Ok(Value::Object(out));
     }
     // Reinforce-on-read (v0.10.0).
@@ -255,10 +258,10 @@ pub fn handle(
                 "timestamp": r.timestamp,
                 "score": (r.score * 1000.0).round() / 1000.0,
             });
-            if let Some(f) = r.full {
-                if let (Some(hm), Some(fm)) = (hit.as_object_mut(), f.as_object()) {
+            if let Some(Value::Object(fm)) = r.full {
+                if let Some(hm) = hit.as_object_mut() {
                     for (k, v) in fm {
-                        hm.insert(k.clone(), v.clone());
+                        hm.insert(k, v);
                     }
                 }
             }
@@ -275,20 +278,23 @@ pub fn handle(
 /// Nearest existing clusters for a query that returned nothing, so an agent can
 /// re-target without burning file reads: tag clusters, per-token hit counts,
 /// recent decisions, and graph hubs.
-fn miss_guidance(conn: &Connection, query: &str) -> Result<Value> {
-    // Tag clusters across decisions + patterns.
+fn miss_guidance(conn: &Connection, query: &str, matched_schemas: &[Value]) -> Result<Value> {
+    // Tag clusters across decisions + patterns, summed per tag across both tables.
     let mut stmt = conn.prepare(
-        "SELECT value, COUNT(*) AS n FROM decisions, json_each(decisions.tags) GROUP BY value \
-         UNION ALL \
-         SELECT value, COUNT(*) AS n FROM system_patterns, json_each(system_patterns.tags) GROUP BY value",
+        "SELECT val, SUM(cnt) AS total FROM (\
+            SELECT json_each.value AS val, COUNT(*) AS cnt FROM decisions, json_each(decisions.tags) GROUP BY json_each.value \
+            UNION ALL \
+            SELECT json_each.value AS val, COUNT(*) AS cnt FROM system_patterns, json_each(system_patterns.tags) GROUP BY json_each.value\
+         ) GROUP BY val ORDER BY total DESC, val ASC LIMIT 8",
     )?;
-    let mut tag_counts: Vec<(String, i64)> = stmt
+    let top_tags: Vec<Value> = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            Ok(json!({
+                "tag": row.get::<_, String>(0)?,
+                "count": row.get::<_, i64>(1)?,
+            }))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    tag_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    tag_counts.truncate(8);
 
     // Per-token hit counts: which tokens exist at all in the KB.
     let mut token_counts = Vec::new();
@@ -333,16 +339,15 @@ fn miss_guidance(conn: &Connection, query: &str) -> Result<Value> {
 
     let mut out = json!({
         "hint": "query matched nothing; nearest clusters below — retry with one of these terms, tags, or nodes",
-        "top_tags": tag_counts.iter().map(|(t, n)| json!({"tag": t, "count": n})).collect::<Vec<_>>(),
+        "top_tags": top_tags,
         "token_hits": token_counts,
         "recent_decisions": recent,
         "graph_hubs": hubs,
     });
     // Only when the centroid tier hit: absence keeps miss_guidance
     // byte-identical to its pre-schema-feature shape.
-    let centroids = crate::ops::schemas::retrieval::centroid_match(conn, query, 3)?;
-    if !centroids.is_empty() {
-        out["schema_centroids"] = Value::Array(centroids);
+    if !matched_schemas.is_empty() {
+        out["schema_centroids"] = Value::Array(matched_schemas.to_vec());
     }
     Ok(out)
 }

@@ -77,30 +77,9 @@ pub fn handle(
         params_vec.push(&limit_i64);
 
         let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |row| {
-            let tags_str: Option<String> = row.get("tags")?;
-            let tags = match tags_str {
-                Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-                None => Value::Null,
-            };
-            Ok(crate::models::Decision {
-                id: row.get("id")?,
-                uuid: row.get("uuid")?,
-                summary: row.get("summary")?,
-                rationale: row.get("rationale")?,
-                implementation_details: row.get("implementation_details")?,
-                tags: if tags.is_null() { None } else { Some(tags) },
-                timestamp: row.get("timestamp")?,
-                status: row.get("status")?,
-                commit_sha: row.get("commit_sha")?,
-                pr_urls: Vec::new(),
-                anchors: Vec::new(),
-                importance: row.get("importance")?,
-                access_count: row.get("access_count")?,
-                last_accessed_at: row.get("last_accessed_at")?,
-                archived: row.get("archived")?,
-                contract: row.get("contract")?,
-                score: Some(row.get("score")?),
-            })
+            let mut d = crate::models::Decision::from_row(row)?;
+            d.score = Some(row.get(14)?);
+            Ok(d)
         })?;
 
         for r in rows {
@@ -112,28 +91,45 @@ pub fn handle(
     // demoted: fetched even when no longer status='active', annotated with
     // "superseded_by" (their direct superseder), and ordered after the active
     // ones — never hidden.
-    let mut superseded_by: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
-    {
+    let mut superseded_by: crate::models::FxHashMap<i64, i64> = crate::models::FxHashMap::default();
+    if !decisions.is_empty() {
         let mut stmt = conn.prepare(
             "SELECT source_item_id, target_item_id FROM context_links \
              WHERE source_item_type = 'decision' AND target_item_type = 'decision' \
-             AND relationship_type = 'supersedes'",
+             AND relationship_type = 'supersedes' ORDER BY id ASC",
         )?;
         let edges: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-        if !edges.is_empty() && !decisions.is_empty() {
-            let graph = crate::ops::graph::model::load(conn)?;
-            let mut chain_targets: std::collections::HashSet<i64> =
-                std::collections::HashSet::new();
+        if !edges.is_empty() {
+            let mut adj: crate::models::FxHashMap<String, Vec<String>> =
+                crate::models::FxHashMap::default();
+            for (src, tgt) in &edges {
+                adj.entry(src.clone()).or_default().push(tgt.clone());
+            }
+            let mut chain_targets: crate::models::FxHashSet<i64> =
+                crate::models::FxHashSet::default();
+            let mut visited: crate::models::FxHashSet<String> = crate::models::FxHashSet::default();
+            let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
             for d in &decisions {
                 if d.status == "active" {
-                    for ((_, tgt_id), _) in graph.transitive_reachable(
-                        &("decision".to_string(), d.id.to_string()),
-                        "supersedes",
-                    ) {
-                        if let Ok(id) = tgt_id.parse::<i64>() {
-                            chain_targets.insert(id);
+                    let start = d.id.to_string();
+                    if !adj.contains_key(&start) {
+                        continue;
+                    }
+                    visited.clear();
+                    visited.insert(start.clone());
+                    queue.push_back(start);
+                    while let Some(u) = queue.pop_front() {
+                        if let Some(targets) = adj.get(&u) {
+                            for tgt in targets {
+                                if visited.insert(tgt.clone()) {
+                                    if let Ok(id) = tgt.parse::<i64>() {
+                                        chain_targets.insert(id);
+                                    }
+                                    queue.push_back(tgt.clone());
+                                }
+                            }
                         }
                     }
                 }
@@ -147,11 +143,11 @@ pub fn handle(
             }
             // Fetch demoted decisions not already listed (status filter above
             // only returns active ones).
-            let have: std::collections::HashSet<i64> = decisions.iter().map(|d| d.id).collect();
+            let have: crate::models::FxHashSet<i64> = decisions.iter().map(|d| d.id).collect();
             let missing: Vec<i64> = chain_targets
                 .iter()
                 .filter(|id| !have.contains(id))
-                .cloned()
+                .copied()
                 .collect();
             if !missing.is_empty() {
                 let placeholders = crate::ops::sql_placeholders(missing.len());
@@ -161,32 +157,10 @@ pub fn handle(
                     placeholders
                 );
                 let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(rusqlite::params_from_iter(missing.iter()), |row| {
-                    let tags_str: Option<String> = row.get("tags")?;
-                    let tags = match tags_str {
-                        Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-                        None => Value::Null,
-                    };
-                    Ok(crate::models::Decision {
-                        id: row.get("id")?,
-                        uuid: row.get("uuid")?,
-                        summary: row.get("summary")?,
-                        rationale: row.get("rationale")?,
-                        implementation_details: row.get("implementation_details")?,
-                        tags: if tags.is_null() { None } else { Some(tags) },
-                        timestamp: row.get("timestamp")?,
-                        status: row.get("status")?,
-                        commit_sha: row.get("commit_sha")?,
-                        pr_urls: Vec::new(),
-                        anchors: Vec::new(),
-                        importance: row.get("importance")?,
-                        access_count: row.get("access_count")?,
-                        last_accessed_at: row.get("last_accessed_at")?,
-                        archived: row.get("archived")?,
-                        contract: row.get("contract")?,
-                        score: None,
-                    })
-                })?;
+                let rows = stmt.query_map(
+                    rusqlite::params_from_iter(missing.iter()),
+                    crate::models::Decision::from_row,
+                )?;
                 for r in rows {
                     decisions.push(r?);
                 }
@@ -238,19 +212,31 @@ pub fn handle(
         }
         params_vec.push(&limit_i64);
 
+        let now = chrono::Utc::now();
         let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |row| {
-            let tags_str: Option<String> = row.get(4)?;
-            let tags = match tags_str {
-                Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-                None => Value::Null,
+            let tags = match row.get_ref(4)?.as_str_or_null()? {
+                Some(s) => match serde_json::from_str::<Value>(s) {
+                    Ok(v) if !v.is_null() => Some(v),
+                    _ => None,
+                },
+                None => None,
             };
+            let timestamp: String = row.get(5)?;
+            let confidence: f64 = row.get(13)?;
+            let last_confirmed_at: Option<String> = row.get(14)?;
+            let effective_confidence = crate::ops::scoring::effective_confidence_at(
+                confidence,
+                last_confirmed_at.as_deref(),
+                &timestamp,
+                now,
+            );
             Ok(crate::models::Pattern {
                 id: row.get(0)?,
                 uuid: row.get(1)?,
                 name: row.get(2)?,
                 description: row.get(3)?,
-                tags: if tags.is_null() { None } else { Some(tags) },
-                timestamp: row.get(5)?,
+                tags,
+                timestamp,
                 check_kind: row.get(6)?,
                 check_expr: row.get(7)?,
                 severity: row.get(8)?,
@@ -260,13 +246,9 @@ pub fn handle(
                 access_count: row.get(10)?,
                 last_accessed_at: row.get(11)?,
                 archived: row.get(12)?,
-                confidence: row.get(13)?,
-                last_confirmed_at: row.get(14)?,
-                effective_confidence: crate::ops::scoring::effective_confidence(
-                    row.get::<_, f64>(13)?,
-                    row.get::<_, Option<String>>(14)?.as_deref(),
-                    &row.get::<_, String>(5)?,
-                ),
+                confidence,
+                last_confirmed_at,
+                effective_confidence,
                 score: Some(row.get(15)?),
             })
         })?;
@@ -287,33 +269,30 @@ pub fn handle(
         crate::ops::report::query_progress(conn, 10)?
     };
 
-    let prs_map = crate::ops::pr::pr_urls_map(conn, "decision")?;
-    let anchors_map = crate::ops::anchor::anchors_map(conn, "decision")?;
+    let mut prs_map = crate::ops::pr::pr_urls_for_ids(conn, "decision", &decision_ids)?;
+    let mut anchors_map = crate::ops::anchor::anchors_for_ids(conn, "decision", &decision_ids)?;
     for d in &mut decisions {
-        if let Some(urls) = prs_map.get(&d.id) {
-            d.pr_urls = urls.clone();
-        }
-        if let Some(paths) = anchors_map.get(&d.id) {
-            d.anchors = paths.clone();
-        }
+        d.pr_urls = prs_map.remove(&d.id).unwrap_or_default();
+        d.anchors = anchors_map.remove(&d.id).unwrap_or_default();
     }
 
-    let pat_prs_map = crate::ops::pr::pr_urls_map(conn, "system_pattern")?;
-    let pat_anchors_map = crate::ops::anchor::anchors_map(conn, "system_pattern")?;
+    let mut pat_prs_map = crate::ops::pr::pr_urls_for_ids(conn, "system_pattern", &pat_ids)?;
+    let mut pat_anchors_map =
+        crate::ops::anchor::anchors_for_ids(conn, "system_pattern", &pat_ids)?;
     for p in &mut patterns {
-        if let Some(urls) = pat_prs_map.get(&p.id) {
-            p.pr_urls = urls.clone();
-        }
-        if let Some(paths) = pat_anchors_map.get(&p.id) {
-            p.anchors = paths.clone();
-        }
+        p.pr_urls = pat_prs_map.remove(&p.id).unwrap_or_default();
+        p.anchors = pat_anchors_map.remove(&p.id).unwrap_or_default();
     }
 
     let mut product_context_val = serde_json::to_value(product_context)?;
 
-    // Compact graph summary; tiny, so include whenever the payload is built.
+    // Compact graph summary; reuse rebuild's cached summary_json when fresh,
+    // falling back to live computation when missing or stale.
     // Under an explicit --budget it is the first section dropped.
-    let mut graph_val = Some(crate::ops::graph::model::summary(conn)?);
+    let mut graph_val = Some(match cached_graph_summary(conn) {
+        Some(v) => v,
+        None => crate::ops::graph::model::summary(conn)?,
+    });
 
     // Token estimate: bytes/4 of the serialized JSON. Generic so any
     // serializable section (Value or a slice of Serialize items) is measured
@@ -532,6 +511,68 @@ fn one_line_focus(content: &Value) -> String {
     }
 }
 
+/// Return `graph_meta.summary_json` when present, structurally identical to
+/// `graph::model::summary`, and fresher than every write-bearing graph table.
+fn cached_graph_summary(conn: &Connection) -> Option<Value> {
+    let (rebuilt, raw_json): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT last_rebuild_at, summary_json FROM graph_meta WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    let rebuilt = rebuilt?;
+    let raw_json = raw_json?;
+    let summary: Value = serde_json::from_str(&raw_json).ok()?;
+    let obj = summary.as_object()?;
+    if !["nodes", "edges", "density", "orphans", "top_central"]
+        .iter()
+        .all(|k| obj.contains_key(*k))
+        || !obj.get("top_central").is_some_and(Value::is_array)
+    {
+        return None;
+    }
+
+    let (max_write, link_count, base_nodes): (Option<String>, i64, i64) = conn
+        .query_row(
+            "SELECT \
+                (SELECT MAX(ts) FROM (\
+                    SELECT MAX(timestamp) AS ts FROM decisions \
+                    UNION ALL SELECT MAX(timestamp) FROM system_patterns \
+                    UNION ALL SELECT MAX(timestamp) FROM progress_entries \
+                    UNION ALL SELECT MAX(timestamp) FROM custom_data \
+                    UNION ALL SELECT MAX(timestamp) FROM context_links \
+                    UNION ALL SELECT MAX(updated_at) FROM schemas \
+                    UNION ALL SELECT MAX(last_seen) FROM code_nodes \
+                    UNION ALL SELECT MAX(timestamp) FROM item_anchors\
+                )), \
+                (SELECT COUNT(*) FROM context_links), \
+                (SELECT COUNT(*) FROM decisions) \
+                  + (SELECT COUNT(*) FROM system_patterns) \
+                  + (SELECT COUNT(*) FROM progress_entries) \
+                  + (SELECT COUNT(*) FROM custom_data) \
+                  + (SELECT COUNT(*) FROM code_nodes)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok()?;
+
+    if let Some(written) = max_write {
+        if rebuilt < written {
+            return None;
+        }
+    }
+    let cached_edges = obj.get("edges")?.as_i64()?;
+    let cached_nodes = obj.get("nodes")?.as_i64()?;
+    if cached_edges != link_count || cached_nodes < base_nodes {
+        return None;
+    }
+    if link_count == 0 && cached_nodes != base_nodes {
+        return None;
+    }
+    Some(summary)
+}
+
 struct PayloadParts<'a> {
     product_context: &'a Value,
     active_context: &'a Value,
@@ -540,7 +581,7 @@ struct PayloadParts<'a> {
     progress: &'a [crate::models::Progress],
     graph: Option<&'a Value>,
     budget_info: Option<Value>,
-    superseded_by: &'a std::collections::HashMap<i64, i64>,
+    superseded_by: &'a crate::models::FxHashMap<i64, i64>,
     schemas: &'a [Value],
     pending_proposals: &'a [Value],
 }

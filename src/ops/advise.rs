@@ -129,10 +129,10 @@ pub fn handle(
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(&pattern_ids), |row| {
-            let tags_str: Option<String> = row.get(6)?;
-            let tags: Value = tags_str
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null);
+            let tags: Value = match row.get_ref(6)?.as_str_or_null()? {
+                Some(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+                None => Value::Null,
+            };
             Ok(json!({
                 "type": "pattern",
                 "id": row.get::<_, i64>(0)?,
@@ -160,21 +160,18 @@ pub fn handle(
         // Staleness drift (2.3): one git scan for the whole batch.
         let mut drift = root.map(crate::ops::drift::Drift::scan);
         let rows = stmt.query_map(rusqlite::params_from_iter(&decision_ids), |row| {
+            let id: i64 = row.get(0)?;
             let mut c = json!({
                 "type": "decision",
-                "id": row.get::<_, i64>(0)?,
+                "id": id,
                 "summary": row.get::<_, String>(1)?,
                 "status": row.get::<_, String>(2)?,
                 "rationale": row.get::<_, Option<String>>(3)?,
             });
             if let Some(drift) = drift.as_mut() {
-                let report = drift.report(
-                    conn,
-                    "decision",
-                    row.get::<_, i64>(0)?,
-                    &row.get::<_, String>(4)?,
-                    row.get::<_, Option<String>>(5)?.as_deref(),
-                );
+                let timestamp = row.get_ref(4)?.as_str()?;
+                let commit_sha = row.get_ref(5)?.as_str_or_null()?;
+                let report = drift.report(conn, "decision", id, timestamp, commit_sha);
                 if !report.is_null() {
                     c["drift"] = report;
                 }
@@ -200,7 +197,8 @@ pub fn handle(
         .filter_map(|c| c.get("id").and_then(|v| v.as_i64()))
         .collect();
     crate::ops::scoring::reinforce(conn, "decisions", &surfaced)?;
-    crate::ops::usage::record(conn, "advise", &cleaned.join(","), constraints.len(), false);
+    let scope_arg = cleaned.join(",");
+    crate::ops::usage::record(conn, "advise", &scope_arg, constraints.len(), false);
 
     // AC-5: schema-level guidance above the low-level constraints. Union
     // member-anchored schemas and scope-path-matched schemas, deduplicated
@@ -248,7 +246,7 @@ pub fn handle(
         crate::ops::schemas::retrieval::record_surface(
             conn,
             "advise",
-            Some(&cleaned.join(",")),
+            Some(&scope_arg),
             &schema_ids,
             &co,
         )?;
