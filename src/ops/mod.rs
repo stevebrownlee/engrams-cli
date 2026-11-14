@@ -48,6 +48,7 @@ pub fn dispatch(
         }
         Command::Migrate => {
             crate::db::run_migrations(conn)?;
+            crate::db::validate_version(conn, false)?;
             Ok(json!({
                 "status": "success",
                 "version": crate::db::LATEST_VERSION,
@@ -218,14 +219,14 @@ pub(crate) fn fts_match_expr(query: &str) -> String {
         if parts.len() == 1 {
             clauses.push(format!("\"{}\"", parts[0]));
         } else {
-            clauses.push(format!("\"{}\" OR {}*", parts.join(" "), parts.concat()));
+            clauses.push(format!("(\"{}\" OR {}*)", parts.join(" "), parts.concat()));
         }
     }
     if clauses.is_empty() {
         // Preserve "matches nothing" semantics without FTS syntax errors.
         return format!("\"{}\"", query.trim().replace('"', "\"\""));
     }
-    clauses.join(" ")
+    clauses.join(" AND ")
 }
 /// N comma-separated SQL placeholders (`?,?,…`), built with one allocation.
 /// Supersedes the per-item `"?"` map-collect-join idiom (rule 005).
@@ -265,20 +266,65 @@ mod fts_expr_tests {
         // prefix term (concatenated index tokens like systemUserId).
         assert_eq!(
             fts_match_expr("system_user_id"),
-            "\"system user id\" OR systemuserid*"
+            "(\"system user id\" OR systemuserid*)"
         );
         assert_eq!(
             fts_match_expr("systemUserId"),
-            "\"system user id\" OR systemuserid*"
+            "(\"system user id\" OR systemuserid*)"
         );
         // Single-word tokens stay a plain quoted term (no noisy prefix).
         assert_eq!(fts_match_expr("resolver"), "\"resolver\"");
-        // Multi-token queries AND their clauses.
+        // Multi-token queries parenthesize each OR-clause and join with explicit AND
+        // (FTS5 grammar forbids implicit juxtaposition before `(`).
         assert_eq!(
             fts_match_expr("tok_a tok_b"),
-            "\"tok a\" OR toka* \"tok b\" OR tokb*"
+            "(\"tok a\" OR toka*) AND (\"tok b\" OR tokb*)"
+        );
+        assert_eq!(
+            fts_match_expr("resolver tok_b"),
+            "\"resolver\" AND (\"tok b\" OR tokb*)"
         );
         // Pure-symbol queries fall back to the quoted literal.
         assert_eq!(fts_match_expr("--- ___"), "\"--- ___\"");
+    }
+
+    #[test]
+    fn match_expr_sqlite_fts5_precedence_enforces_conjunction() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(body);")
+            .unwrap();
+        for (id, body) in [
+            (1_i64, "tok_a and tok b"),
+            (2_i64, "tokaHelper and tokbRunner"),
+            (3_i64, "tok a totally unrelated"),
+            (4_i64, "totally unrelated tokbRunner"),
+        ] {
+            conn.execute(
+                "INSERT INTO docs(rowid, body) VALUES (?1, ?2)",
+                rusqlite::params![id, body],
+            )
+            .unwrap();
+        }
+
+        let expr = fts_match_expr("tok_a tok_b");
+        let mut stmt = conn
+            .prepare("SELECT rowid FROM docs WHERE docs MATCH ?1 ORDER BY rowid ASC")
+            .unwrap();
+        let hits: Vec<i64> = stmt
+            .query_map(rusqlite::params![expr], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+
+        assert_eq!(hits, vec![1, 2]);
+
+        // Also verify mixed plain + multi-part token queries parse and match in FTS5.
+        let mixed_expr = fts_match_expr("unrelated tok_b");
+        let mixed_hits: Vec<i64> = stmt
+            .query_map(rusqlite::params![mixed_expr], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(mixed_hits, vec![4]);
     }
 }

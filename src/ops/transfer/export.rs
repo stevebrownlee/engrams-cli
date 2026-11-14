@@ -1,19 +1,21 @@
+use crate::models::{FxHashMap, FxHashSet};
 use anyhow::Result;
 use chrono::Utc;
 use rusqlite::Connection;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
-/// One YAML frontmatter field: a scalar or a (possibly empty) list of scalars.
-enum FmValue {
-    Scalar(String),
-    List(Vec<String>),
+/// One YAML frontmatter field: a borrowed scalar or slice of borrowed scalars.
+enum FmValue<'a> {
+    Scalar(&'a str),
+    List(&'a [&'a str]),
 }
 
 /// Render a `---` delimited YAML frontmatter block from ordered fields.
 /// Empty lists are omitted entirely.
-fn yaml_frontmatter(fields: &[(&str, FmValue)]) -> String {
+fn yaml_frontmatter(fields: &[(&str, FmValue<'_>)]) -> String {
     let mut out = String::from("---\n");
     for (key, value) in fields {
         match value {
@@ -29,7 +31,7 @@ fn yaml_frontmatter(fields: &[(&str, FmValue)]) -> String {
                 }
                 out.push_str(key);
                 out.push_str(":\n");
-                for item in items {
+                for item in *items {
                     out.push_str("  - ");
                     out.push_str(&yaml_scalar(item));
                     out.push('\n');
@@ -42,9 +44,9 @@ fn yaml_frontmatter(fields: &[(&str, FmValue)]) -> String {
 }
 
 /// Render a YAML scalar, quoting only when a bare value would be misparsed.
-fn yaml_scalar(s: &str) -> String {
+fn yaml_scalar(s: &str) -> Cow<'_, str> {
     if !yaml_needs_quoting(s) {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -59,7 +61,7 @@ fn yaml_scalar(s: &str) -> String {
         }
     }
     out.push('"');
-    out
+    Cow::Owned(out)
 }
 
 fn yaml_needs_quoting(s: &str) -> bool {
@@ -83,35 +85,51 @@ fn yaml_needs_quoting(s: &str) -> bool {
         return true;
     }
     // Bare words that a YAML parser would read as a non-string scalar.
-    let lower = s.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "true" | "false" | "yes" | "no" | "on" | "off" | "null" | "~" | ".nan" | ".inf"
-    ) || s.parse::<f64>().is_ok()
-    {
+    const YAML_KEYWORDS: &[&str] = &[
+        "true", "false", "yes", "no", "on", "off", "null", "~", ".nan", ".inf",
+    ];
+    if YAML_KEYWORDS.iter().any(|kw| s.eq_ignore_ascii_case(kw)) || s.parse::<f64>().is_ok() {
         return true;
     }
     false
 }
 
-/// Pull the string list out of a JSON item's `tags` field.
-fn tags_list(v: &Value) -> Vec<String> {
+/// Pull the borrowed string list out of a JSON item's `tags` field.
+fn tags_list(v: &Value) -> Vec<&str> {
     v.get("tags")
         .and_then(|t| t.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|t| t.as_str().map(str::to_string))
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(|t| t.as_str()).collect())
         .unwrap_or_default()
 }
 
-/// Non-empty string field from a JSON item, when present.
-fn opt_str(v: &Value, key: &str) -> Option<String> {
+/// Non-empty borrowed string field from a JSON item, when present.
+fn opt_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)
         .and_then(|x| x.as_str())
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
+}
+
+/// Remove stale `.md` files in `dir` whose filename was not written in this run.
+/// Non-`.md` files (e.g. `retrieval_surfaces.json`, `suggestions.json`) and
+/// subdirectories are left untouched.
+fn prune_stale_md(dir: &Path, written: &FxHashSet<String>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let entry_path = entry.path();
+        if entry_path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some(name) = entry_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !written.contains(name) {
+            fs::remove_file(&entry_path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Map a canonical progress status to its schema.org ActionStatus.
@@ -127,19 +145,28 @@ fn action_status(status: &str) -> Option<&'static str> {
 }
 
 pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
+    let decisions_dir = path.join("decisions");
+    let progress_dir = path.join("progress");
+    let patterns_dir = path.join("patterns");
+    let custom_data_dir = path.join("custom_data");
+    let links_dir = path.join("links");
+    let anchors_dir = path.join("anchors");
+    let schemas_dir = path.join("schemas");
+    let schema_proposals_dir = path.join("schema_proposals");
+
     fs::create_dir_all(path)?;
-    fs::create_dir_all(path.join("decisions"))?;
-    fs::create_dir_all(path.join("progress"))?;
-    fs::create_dir_all(path.join("patterns"))?;
-    fs::create_dir_all(path.join("custom_data"))?;
-    fs::create_dir_all(path.join("links"))?;
-    fs::create_dir_all(path.join("anchors"))?;
-    fs::create_dir_all(path.join("schemas"))?;
-    fs::create_dir_all(path.join("schema_proposals"))?;
+    fs::create_dir_all(&decisions_dir)?;
+    fs::create_dir_all(&progress_dir)?;
+    fs::create_dir_all(&patterns_dir)?;
+    fs::create_dir_all(&custom_data_dir)?;
+    fs::create_dir_all(&links_dir)?;
+    fs::create_dir_all(&anchors_dir)?;
+    fs::create_dir_all(&schemas_dir)?;
+    fs::create_dir_all(&schema_proposals_dir)?;
 
     let mut counts = serde_json::Map::new();
 
-    let code_paths: std::collections::HashMap<i64, String> = {
+    let code_paths: FxHashMap<i64, String> = {
         let mut stmt = conn.prepare("SELECT id, path FROM code_nodes")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -148,6 +175,7 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
     };
 
     // Export Product Context
+    let product_context_path = path.join("product_context.md");
     let product_context = crate::ops::context::get(conn, "product_context")?;
     if product_context
         .get("version")
@@ -156,8 +184,8 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         > 0
     {
         let mut fields = vec![
-            ("identifier", FmValue::Scalar("product_context".to_string())),
-            ("title", FmValue::Scalar("Product Context".to_string())),
+            ("identifier", FmValue::Scalar("product_context")),
+            ("title", FmValue::Scalar("Product Context")),
         ];
         if let Some(updated) = opt_str(&product_context, "updated_at") {
             fields.push(("created", FmValue::Scalar(updated)));
@@ -167,11 +195,14 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             yaml_frontmatter(&fields),
             serde_json::to_string_pretty(&product_context)?
         );
-        fs::write(path.join("product_context.md"), content)?;
+        fs::write(&product_context_path, content)?;
         counts.insert("product_context".to_string(), serde_json::json!(1));
+    } else if product_context_path.is_file() {
+        fs::remove_file(&product_context_path)?;
     }
 
     // Export Active Context (the 'default' track in the multi-track schema)
+    let active_context_path = path.join("active_context.md");
     let active_context = crate::ops::context::get_track(conn, "default")?;
     if active_context
         .get("version")
@@ -180,8 +211,8 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         > 0
     {
         let mut fields = vec![
-            ("identifier", FmValue::Scalar("active_context".to_string())),
-            ("title", FmValue::Scalar("Active Context".to_string())),
+            ("identifier", FmValue::Scalar("active_context")),
+            ("title", FmValue::Scalar("Active Context")),
         ];
         if let Some(updated) = opt_str(&active_context, "updated_at") {
             fields.push(("created", FmValue::Scalar(updated)));
@@ -191,8 +222,10 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             yaml_frontmatter(&fields),
             serde_json::to_string_pretty(&active_context)?
         );
-        fs::write(path.join("active_context.md"), content)?;
+        fs::write(&active_context_path, content)?;
         counts.insert("active_context".to_string(), serde_json::json!(1));
+    } else if active_context_path.is_file() {
+        fs::remove_file(&active_context_path)?;
     }
 
     // Export Decisions
@@ -224,21 +257,23 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         }))
     })?;
     let mut decisions_count = 0;
+    let mut written_decisions = FxHashSet::default();
     for r in rows {
         let r = r?;
         let id = r.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         let summary = r.get("summary").unwrap().as_str().unwrap();
+        let tags = tags_list(&r);
         let mut fields = vec![
-            ("'@type'", FmValue::Scalar("CreativeWork".to_string())),
-            ("identifier", FmValue::Scalar(id.to_string())),
-            ("title", FmValue::Scalar(summary.to_string())),
+            ("'@type'", FmValue::Scalar("CreativeWork")),
+            ("identifier", FmValue::Scalar(&id_str)),
+            ("title", FmValue::Scalar(summary)),
         ];
         if let Some(ts) = opt_str(&r, "timestamp") {
             fields.push(("created", FmValue::Scalar(ts)));
         }
-        let tags = tags_list(&r);
         if !tags.is_empty() {
-            fields.push(("subject", FmValue::List(tags)));
+            fields.push(("subject", FmValue::List(&tags)));
         }
         if let Some(rationale) = opt_str(&r, "rationale") {
             fields.push(("description", FmValue::Scalar(rationale)));
@@ -249,9 +284,12 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             summary,
             serde_json::to_string_pretty(&r)?
         );
-        fs::write(path.join("decisions").join(format!("{}.md", id)), content)?;
+        let filename = format!("{id}.md");
+        fs::write(decisions_dir.join(&filename), content)?;
+        written_decisions.insert(filename);
         decisions_count += 1;
     }
+    prune_stale_md(&decisions_dir, &written_decisions)?;
     counts.insert("decisions".to_string(), serde_json::json!(decisions_count));
 
     // Export Progress
@@ -269,30 +307,35 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         }))
     })?;
     let mut progress_count = 0;
+    let mut written_progress = FxHashSet::default();
     for r in rows {
         let r = r?;
         let id = r.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         let description = r.get("description").unwrap().as_str().unwrap();
         let status = r.get("status").and_then(|s| s.as_str()).unwrap_or("");
-        let mut fields = vec![("'@type'", FmValue::Scalar("Action".to_string()))];
+        let mut fields = vec![("'@type'", FmValue::Scalar("Action"))];
         if let Some(action_status) = action_status(status) {
-            fields.push(("actionStatus", FmValue::Scalar(action_status.to_string())));
+            fields.push(("actionStatus", FmValue::Scalar(action_status)));
         }
-        fields.push(("identifier", FmValue::Scalar(id.to_string())));
-        fields.push(("title", FmValue::Scalar(description.to_string())));
+        fields.push(("identifier", FmValue::Scalar(&id_str)));
+        fields.push(("title", FmValue::Scalar(description)));
         if let Some(ts) = opt_str(&r, "timestamp") {
             fields.push(("created", FmValue::Scalar(ts)));
         }
-        fields.push(("description", FmValue::Scalar(description.to_string())));
+        fields.push(("description", FmValue::Scalar(description)));
         let content = format!(
             "{}# {}\n\n```json\n{}\n```\n",
             yaml_frontmatter(&fields),
             description,
             serde_json::to_string_pretty(&r)?
         );
-        fs::write(path.join("progress").join(format!("{}.md", id)), content)?;
+        let filename = format!("{id}.md");
+        fs::write(progress_dir.join(&filename), content)?;
+        written_progress.insert(filename);
         progress_count += 1;
     }
+    prune_stale_md(&progress_dir, &written_progress)?;
     counts.insert("progress".to_string(), serde_json::json!(progress_count));
 
     // Export Patterns
@@ -323,20 +366,22 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         }))
     })?;
     let mut patterns_count = 0;
+    let mut written_patterns = FxHashSet::default();
     for r in rows {
         let r = r?;
         let id = r.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         let name = r.get("name").unwrap().as_str().unwrap();
+        let tags = tags_list(&r);
         let mut fields = vec![
-            ("identifier", FmValue::Scalar(id.to_string())),
-            ("title", FmValue::Scalar(name.to_string())),
+            ("identifier", FmValue::Scalar(&id_str)),
+            ("title", FmValue::Scalar(name)),
         ];
         if let Some(ts) = opt_str(&r, "timestamp") {
             fields.push(("created", FmValue::Scalar(ts)));
         }
-        let tags = tags_list(&r);
         if !tags.is_empty() {
-            fields.push(("subject", FmValue::List(tags)));
+            fields.push(("subject", FmValue::List(&tags)));
         }
         if let Some(desc) = opt_str(&r, "description") {
             fields.push(("description", FmValue::Scalar(desc)));
@@ -347,9 +392,12 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             name,
             serde_json::to_string_pretty(&r)?
         );
-        fs::write(path.join("patterns").join(format!("{}.md", id)), content)?;
+        let filename = format!("{id}.md");
+        fs::write(patterns_dir.join(&filename), content)?;
+        written_patterns.insert(filename);
         patterns_count += 1;
     }
+    prune_stale_md(&patterns_dir, &written_patterns)?;
     counts.insert("patterns".to_string(), serde_json::json!(patterns_count));
 
     // Export Custom Data
@@ -366,14 +414,17 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         }))
     })?;
     let mut custom_count = 0;
+    let mut written_custom = FxHashSet::default();
     for r in rows {
         let r = r?;
         let id = r.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         let category = r.get("category").unwrap().as_str().unwrap();
         let key = r.get("key").unwrap().as_str().unwrap();
+        let title = format!("{category}:{key}");
         let mut fields = vec![
-            ("identifier", FmValue::Scalar(id.to_string())),
-            ("title", FmValue::Scalar(format!("{}:{}", category, key))),
+            ("identifier", FmValue::Scalar(&id_str)),
+            ("title", FmValue::Scalar(&title)),
         ];
         if let Some(ts) = opt_str(&r, "timestamp") {
             fields.push(("created", FmValue::Scalar(ts)));
@@ -385,9 +436,12 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             key,
             serde_json::to_string_pretty(&r)?
         );
-        fs::write(path.join("custom_data").join(format!("{}.md", id)), content)?;
+        let filename = format!("{id}.md");
+        fs::write(custom_data_dir.join(&filename), content)?;
+        written_custom.insert(filename);
         custom_count += 1;
     }
+    prune_stale_md(&custom_data_dir, &written_custom)?;
     counts.insert("custom_data".to_string(), serde_json::json!(custom_count));
 
     // Export Links (manual edges only; derived edges are regenerable).
@@ -460,13 +514,15 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         Ok(Value::Object(obj))
     })?;
     let mut links_count = 0;
+    let mut written_links = FxHashSet::default();
     for r in rows {
         let r = r?;
         let id = r.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         let rel = r.get("relationship_type").unwrap().as_str().unwrap();
         let mut fields = vec![
-            ("identifier", FmValue::Scalar(id.to_string())),
-            ("title", FmValue::Scalar(rel.to_string())),
+            ("identifier", FmValue::Scalar(&id_str)),
+            ("title", FmValue::Scalar(rel)),
         ];
         if let Some(ts) = opt_str(&r, "timestamp") {
             fields.push(("created", FmValue::Scalar(ts)));
@@ -486,9 +542,12 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             rel,
             serde_json::to_string_pretty(&r)?
         );
-        fs::write(path.join("links").join(format!("{}.md", id)), content)?;
+        let filename = format!("{id}.md");
+        fs::write(links_dir.join(&filename), content)?;
+        written_links.insert(filename);
         links_count += 1;
     }
+    prune_stale_md(&links_dir, &written_links)?;
     counts.insert("links".to_string(), serde_json::json!(links_count));
     // Export Anchors
     let mut stmt =
@@ -503,13 +562,15 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         }))
     })?;
     let mut anchors_count = 0;
+    let mut written_anchors = FxHashSet::default();
     for r in rows {
         let r = r?;
         let id = r.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         let item_type = r.get("item_type").unwrap().as_str().unwrap();
         let mut fields = vec![
-            ("identifier", FmValue::Scalar(id.to_string())),
-            ("title", FmValue::Scalar(item_type.to_string())),
+            ("identifier", FmValue::Scalar(&id_str)),
+            ("title", FmValue::Scalar(item_type)),
         ];
         if let Some(ts) = opt_str(&r, "timestamp") {
             fields.push(("created", FmValue::Scalar(ts)));
@@ -520,9 +581,12 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             item_type,
             serde_json::to_string_pretty(&r)?
         );
-        fs::write(path.join("anchors").join(format!("{}.md", id)), content)?;
+        let filename = format!("{id}.md");
+        fs::write(anchors_dir.join(&filename), content)?;
+        written_anchors.insert(filename);
         anchors_count += 1;
     }
+    prune_stale_md(&anchors_dir, &written_anchors)?;
     counts.insert("anchors".to_string(), serde_json::json!(anchors_count));
 
     // Export Schemas (spec 0002, AC-11): identity data, not regenerable —
@@ -558,10 +622,22 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             "kind_reasons_json": row.get::<_, String>(15)?,
         }))
     })?;
+    let mut link_stmt = conn.prepare(
+        "SELECT source_item_type, source_item_id, origin, source FROM context_links \
+         WHERE relationship_type = 'member_of' AND target_item_type = 'schema' \
+         AND target_item_id = ?1 ORDER BY source_item_type, \
+         CAST(source_item_id AS INTEGER)",
+    )?;
+    let mut sug_stmt = conn.prepare(
+        "SELECT ts, item_kind, item_id, fit, status FROM schema_suggestions \
+         WHERE schema_id = ?1 ORDER BY item_kind, item_id",
+    )?;
     let mut schemas_count = 0;
+    let mut written_schemas = FxHashSet::default();
     for row in schema_rows {
         let row = row?;
         let id = row.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         // Membership travels with the schema: member_of edges pointing at it,
         // with the origin that wrote them and the provenance `source`
         // (confirm writes source='schema_confirm'). The generic links export
@@ -569,12 +645,6 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         // members array is a fallback; the importer's NOT EXISTS guard
         // against existing links is the actual dedup and is load-bearing.
         let mut members = Vec::new();
-        let mut link_stmt = conn.prepare(
-            "SELECT source_item_type, source_item_id, origin, source FROM context_links \
-             WHERE relationship_type = 'member_of' AND target_item_type = 'schema' \
-             AND target_item_id = ?1 ORDER BY source_item_type, \
-             CAST(source_item_id AS INTEGER)",
-        )?;
         let member_rows = link_stmt.query_map([id], |l| {
             let kind: String = l.get(0)?;
             let mid: String = l.get(1)?;
@@ -603,10 +673,6 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         }
 
         let mut suggestions = Vec::new();
-        let mut sug_stmt = conn.prepare(
-            "SELECT ts, item_kind, item_id, fit, status FROM schema_suggestions \
-             WHERE schema_id = ?1 ORDER BY item_kind, item_id",
-        )?;
         let sug_rows = sug_stmt.query_map([id], |s| {
             Ok(serde_json::json!({
                 "ts": s.get::<_, String>(0)?,
@@ -624,25 +690,26 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         row["members"] = Value::Array(members);
         row["suggestions"] = Value::Array(suggestions);
 
-        let name = row.get("name").unwrap().as_str().unwrap().to_string();
+        let name = row.get("name").unwrap().as_str().unwrap();
+        let mut fields = vec![
+            ("identifier", FmValue::Scalar(&id_str)),
+            ("title", FmValue::Scalar(name)),
+        ];
+        if let Some(ts) = opt_str(&row, "created_at") {
+            fields.push(("created", FmValue::Scalar(ts)));
+        }
         let content = format!(
             "{}# {}\n\n```json\n{}\n```\n",
-            {
-                let mut fields = vec![
-                    ("identifier", FmValue::Scalar(id.to_string())),
-                    ("title", FmValue::Scalar(name.clone())),
-                ];
-                if let Some(ts) = opt_str(&row, "created_at") {
-                    fields.push(("created", FmValue::Scalar(ts)));
-                }
-                yaml_frontmatter(&fields)
-            },
+            yaml_frontmatter(&fields),
             name,
             serde_json::to_string_pretty(&row)?
         );
-        fs::write(path.join("schemas").join(format!("{id}.md")), content)?;
+        let filename = format!("{id}.md");
+        fs::write(schemas_dir.join(&filename), content)?;
+        written_schemas.insert(filename);
         schemas_count += 1;
     }
+    prune_stale_md(&schemas_dir, &written_schemas)?;
     counts.insert("schemas".to_string(), serde_json::json!(schemas_count));
 
     // Export Schema Proposals (spec 0007, AC-10): pending, confirmed, and
@@ -677,13 +744,15 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         }))
     })?;
     let mut proposals_count = 0;
+    let mut written_proposals = FxHashSet::default();
     for row in proposal_rows {
         let row = row?;
         let id = row.get("id").unwrap().as_i64().unwrap();
+        let id_str = id.to_string();
         let name = row.get("name").unwrap().as_str().unwrap();
         let mut fields = vec![
-            ("identifier", FmValue::Scalar(id.to_string())),
-            ("title", FmValue::Scalar(name.to_string())),
+            ("identifier", FmValue::Scalar(&id_str)),
+            ("title", FmValue::Scalar(name)),
         ];
         if let Some(ts) = opt_str(&row, "created_at") {
             fields.push(("created", FmValue::Scalar(ts)));
@@ -697,12 +766,12 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
             name,
             serde_json::to_string_pretty(&row)?
         );
-        fs::write(
-            path.join("schema_proposals").join(format!("{id}.md")),
-            content,
-        )?;
+        let filename = format!("{id}.md");
+        fs::write(schema_proposals_dir.join(&filename), content)?;
+        written_proposals.insert(filename);
         proposals_count += 1;
     }
+    prune_stale_md(&schema_proposals_dir, &written_proposals)?;
     counts.insert(
         "schema_proposals".to_string(),
         serde_json::json!(proposals_count),
@@ -737,7 +806,7 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         surfaces.push(r?);
     }
     fs::write(
-        path.join("schemas").join("retrieval_surfaces.json"),
+        schemas_dir.join("retrieval_surfaces.json"),
         serde_json::to_string_pretty(&surfaces)?,
     )?;
 
@@ -754,4 +823,53 @@ pub fn handle(conn: &Connection, path: &Path) -> Result<Value> {
         "path": path.display().to_string(),
         "counts": counts,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn yaml_scalar_borrows_clean_strings_and_quotes_keywords_case_insensitively() {
+        assert!(matches!(yaml_scalar("CreativeWork"), Cow::Borrowed(_)));
+        assert!(matches!(
+            yaml_scalar("2026-10-01T00:00:00Z"),
+            Cow::Borrowed(_)
+        ));
+
+        for kw in [
+            "true", "TRUE", "False", "yes", "YES", "No", "On", "OFF", "null", "NULL", "~", ".NaN",
+            ".Inf",
+        ] {
+            let rendered = yaml_scalar(kw);
+            assert!(
+                matches!(rendered, Cow::Owned(_)),
+                "keyword {kw} must be quoted"
+            );
+            assert_eq!(rendered.as_ref(), format!("\"{kw}\""));
+        }
+
+        assert_eq!(yaml_scalar("42").as_ref(), "\"42\"");
+        assert_eq!(yaml_scalar("When x: y").as_ref(), "\"When x: y\"");
+    }
+
+    #[test]
+    fn prune_stale_md_removes_unlisted_markdown_but_keeps_json_files() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("1.md"), "live").unwrap();
+        fs::write(dir.join("2.md"), "stale").unwrap();
+        fs::write(dir.join("retrieval_surfaces.json"), "[]").unwrap();
+        fs::write(dir.join("manifest.json"), "{}").unwrap();
+
+        let mut written = FxHashSet::default();
+        written.insert("1.md".to_string());
+        prune_stale_md(dir, &written).unwrap();
+
+        assert!(dir.join("1.md").exists());
+        assert!(!dir.join("2.md").exists(), "stale 2.md must be pruned");
+        assert!(dir.join("retrieval_surfaces.json").exists());
+        assert!(dir.join("manifest.json").exists());
+    }
 }

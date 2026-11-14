@@ -13,21 +13,20 @@ pub fn get_user_version(conn: &Connection) -> Result<i32> {
 }
 
 pub fn set_user_version(conn: &Connection, version: i32) -> Result<()> {
-    conn.execute(&format!("PRAGMA user_version = {}", version), [])?;
+    conn.pragma_update(None, "user_version", version)?;
     Ok(())
 }
 
 pub fn has_tables(conn: &Connection) -> Result<bool> {
-    let count: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%')",
         [],
         |row| row.get(0),
     )?;
-    Ok(count > 0)
+    Ok(exists)
 }
 
-pub fn validate_version(conn: &Connection, is_migrate_or_init: bool) -> Result<()> {
-    let user_ver = get_user_version(conn)?;
+fn check_version_num(user_ver: i32, is_migrate_or_init: bool) -> Result<()> {
     if user_ver < LATEST_VERSION {
         if !is_migrate_or_init {
             anyhow::bail!(
@@ -44,6 +43,10 @@ pub fn validate_version(conn: &Connection, is_migrate_or_init: bool) -> Result<(
         );
     }
     Ok(())
+}
+
+pub fn validate_version(conn: &Connection, is_migrate_or_init: bool) -> Result<()> {
+    check_version_num(get_user_version(conn)?, is_migrate_or_init)
 }
 
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
@@ -400,13 +403,20 @@ pub fn workspace_root_from_db(db_path: &Path) -> Option<PathBuf> {
     Some(root.to_path_buf())
 }
 
-pub fn open(db_path: &Path) -> Result<Connection> {
+fn open_with_version(db_path: &Path) -> Result<(Connection, i32)> {
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
     let conn = Connection::open(db_path)?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA foreign_keys = ON;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8000;",
+    )?;
 
     // Register exp() — bundled SQLite may lack math functions; used by scoring.rs
     conn.create_scalar_function(
@@ -419,16 +429,29 @@ pub fn open(db_path: &Path) -> Result<Connection> {
         },
     )?;
 
-    let has_tbls = has_tables(&conn)?;
-    let user_ver = get_user_version(&conn)?;
-
-    if !has_tbls {
-        conn.execute_batch(SCHEMA)?;
-        set_user_version(&conn, LATEST_VERSION)?;
-    } else if user_ver == 0 {
-        set_user_version(&conn, LATEST_VERSION)?;
+    let mut user_ver = get_user_version(&conn)?;
+    if user_ver != LATEST_VERSION {
+        if !has_tables(&conn)? {
+            conn.execute_batch(SCHEMA)?;
+            set_user_version(&conn, LATEST_VERSION)?;
+            user_ver = LATEST_VERSION;
+        } else if user_ver == 0 {
+            set_user_version(&conn, LATEST_VERSION)?;
+            user_ver = LATEST_VERSION;
+        }
     }
 
+    Ok((conn, user_ver))
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // direct open seam; CLI entry uses open_and_validate
+pub fn open(db_path: &Path) -> Result<Connection> {
+    open_with_version(db_path).map(|(conn, _)| conn)
+}
+
+pub fn open_and_validate(db_path: &Path, is_migrate_or_init: bool) -> Result<Connection> {
+    let (conn, user_ver) = open_with_version(db_path)?;
+    check_version_num(user_ver, is_migrate_or_init)?;
     Ok(conn)
 }
 
@@ -621,5 +644,92 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn test_open_configures_wal_pragmas_and_fast_paths_latest_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("engrams").join("context.db");
+
+        // Fresh DB: initializes schema and stamps LATEST_VERSION.
+        {
+            let conn = open(&db_path).unwrap();
+            assert!(has_tables(&conn).unwrap());
+            assert_eq!(get_user_version(&conn).unwrap(), LATEST_VERSION);
+            validate_version(&conn, false).unwrap();
+
+            let journal_mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            let fk: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(fk, 1);
+            let sync_mode: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(sync_mode, 1); // NORMAL
+            let busy_ms: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(busy_ms, 5000);
+            let temp_store: i64 = conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(temp_store, 2); // MEMORY
+            let cache_size: i64 = conn
+                .query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(cache_size, -8000);
+        }
+
+        // Fast-path proof: an empty DB pre-stamped to LATEST_VERSION skips has_tables/SCHEMA.
+        let fast_path_db = dir.path().join("fast.db");
+        {
+            let raw = Connection::open(&fast_path_db).unwrap();
+            set_user_version(&raw, LATEST_VERSION).unwrap();
+        }
+        {
+            let conn = open(&fast_path_db).unwrap();
+            assert!(!has_tables(&conn).unwrap());
+            validate_version(&conn, false).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_open_run_migrations_then_validate_version_succeeds_on_pre_v17_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v16.db");
+
+        // Seed a file-backed v16 database on disk.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(crate::schema::SCHEMA).unwrap();
+            conn.execute_batch(
+                "DROP TABLE schema_prompt_notices;
+                 ALTER TABLE schema_proposals DROP COLUMN lens;
+                 ALTER TABLE schema_candidates ADD COLUMN notified_at TEXT;
+                 PRAGMA user_version = 16;",
+            )
+            .unwrap();
+        }
+
+        // Non-migrate open_and_validate must reject v16 cleanly.
+        let err = open_and_validate(&db_path, false).unwrap_err().to_string();
+        assert!(err.contains("version 16"), "unexpected error: {err}");
+
+        // Direct open -> run_migrations -> validate_version on the same thread
+        // must observe the newly migrated v17 version with zero stale cache state.
+        let mut conn = open(&db_path).unwrap();
+        assert!(validate_version(&conn, false).is_err());
+        validate_version(&conn, true).unwrap();
+        run_migrations(&mut conn).unwrap();
+        validate_version(&conn, false).unwrap();
+        drop(conn);
+
+        // Subsequent open_and_validate(false) on the same path succeeds.
+        let conn2 = open_and_validate(&db_path, false).unwrap();
+        assert_eq!(get_user_version(&conn2).unwrap(), LATEST_VERSION);
     }
 }

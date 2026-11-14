@@ -10,12 +10,16 @@
 //! - hop distance: BFS over `context_links` from the file's code node to the
 //!   nearest decision/pattern
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::hash_map::Entry;
+use std::collections::VecDeque;
 use std::path::Path;
 
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
+
+use crate::models::{FxHashMap, FxHashSet};
+use crate::ops::graph::model::{NodeKey, NodeKind};
 
 pub fn handle(
     conn: &Connection,
@@ -33,17 +37,18 @@ pub fn handle(
     } else if let Some(r) = root {
         (walk_files(r, &paths)?, false)
     } else {
-        (HashSet::new(), false)
+        (FxHashSet::default(), false)
     };
 
     // Live-anchor map for the area: path → (type, id).
-    let mut stmt = conn.prepare("SELECT item_type, item_id, path FROM item_anchors")?;
+    let mut stmt =
+        conn.prepare("SELECT item_type, item_id, path FROM item_anchors ORDER BY id ASC")?;
     let anchor_rows: Vec<(String, i64, String)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .filter_map(|r| r.ok())
         .collect();
 
-    let mut anchored_files: HashSet<String> = HashSet::new();
+    let mut anchored_files: FxHashSet<String> = FxHashSet::default();
     let mut dead_anchors: Vec<Value> = Vec::new();
     let live_by_type = live_ids(conn, &anchor_rows)?;
 
@@ -52,7 +57,12 @@ pub fn handle(
             anchored_files.insert(path.clone());
         }
         if let Some(r) = root {
-            if files.contains(path) && !r.join(path).exists() {
+            let in_area = if changed_only {
+                files.contains(path)
+            } else {
+                path_in_scope(path, &paths)
+            };
+            if in_area && !r.join(path).exists() {
                 dead_anchors.push(json!({
                     "path": path,
                     "item_type": ty,
@@ -62,15 +72,18 @@ pub fn handle(
         }
     }
 
-    // Hop distance: BFS from each file's code node to the nearest
-    // decision/pattern over the whole link graph.
-    let adjacency = load_adjacency(conn)?;
-    let code_id_by_path = code_node_ids(conn)?;
+    // Hop distance: single multi-source O(V + E) BFS from all decision/pattern
+    // nodes across the undirected link graph, then O(1) lookup per file.
     let mut hops: Vec<f64> = Vec::new();
-    for f in &files {
-        if let Some(start) = code_id_by_path.get(f) {
-            if let Some(d) = bfs_hops(&adjacency, ("code", start.as_str())) {
-                hops.push(d);
+    if !files.is_empty() {
+        let adjacency = load_adjacency(conn)?;
+        let dist = compute_hop_distances(&adjacency);
+        let code_id_by_path = code_node_ids(conn)?;
+        for f in &files {
+            if let Some(&code_id) = code_id_by_path.get(f) {
+                if let Some(&d) = dist.get(&NodeKey::new_int(NodeKind::Code, code_id)) {
+                    hops.push(d as f64);
+                }
             }
         }
     }
@@ -97,22 +110,36 @@ pub fn handle(
     out.insert("dead_anchors".into(), json!(dead_anchors));
     out.insert("median_hops".into(), json!(median_hops));
     if changed_only {
-        out.insert(
-            "changed_files".into(),
-            json!(files.iter().cloned().collect::<Vec<_>>()),
-        );
+        let mut changed_list: Vec<String> = files.iter().cloned().collect();
+        changed_list.sort();
         if total <= 50 {
-            out.insert(
-                "unanchored_files".into(),
-                json!(files
-                    .iter()
-                    .filter(|f| !anchored_files.contains(*f))
-                    .cloned()
-                    .collect::<Vec<_>>()),
-            );
+            let unanchored_list: Vec<String> = changed_list
+                .iter()
+                .filter(|f| !anchored_files.contains(*f))
+                .cloned()
+                .collect();
+            out.insert("unanchored_files".into(), json!(unanchored_list));
         }
+        out.insert("changed_files".into(), json!(changed_list));
     }
     Ok(Value::Object(out))
+}
+
+#[inline]
+fn path_in_scope(path: &str, scopes: &[String]) -> bool {
+    if scopes.is_empty() {
+        return true;
+    }
+    let norm = path.trim_start_matches("./").trim_end_matches('/');
+    scopes.iter().any(|s| {
+        let scope = s.trim_start_matches("./").trim_end_matches('/');
+        scope.is_empty()
+            || scope == "."
+            || norm == scope
+            || norm
+                .strip_prefix(scope)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// Live (active + non-archived) item ids per type, restricted to the anchored
@@ -120,8 +147,8 @@ pub fn handle(
 fn live_ids(
     conn: &Connection,
     anchor_rows: &[(String, i64, String)],
-) -> Result<HashSet<(&'static str, i64)>> {
-    let mut live = HashSet::new();
+) -> Result<FxHashSet<(&'static str, i64)>> {
+    let mut live = FxHashSet::default();
     let mut check = |conn: &Connection, table: &str, ty: &'static str| -> Result<()> {
         let ids: Vec<i64> = anchor_rows
             .iter()
@@ -154,73 +181,67 @@ fn live_ids(
     Ok(live)
 }
 
-/// Node keys are `(item_type, id-string)`; values are that node's neighbors.
-type Adjacency = HashMap<(String, String), Vec<(String, String)>>;
+type Adjacency = FxHashMap<NodeKey, Vec<NodeKey>>;
 
-/// Undirected adjacency over all context_links, node keys normalized to
-/// `(type, id-string)` to match code-node id strings.
+/// Undirected adjacency over all `context_links` using compact `NodeKey`s.
 fn load_adjacency(conn: &Connection) -> Result<Adjacency> {
     let mut stmt = conn.prepare(
         "SELECT source_item_type, source_item_id, target_item_type, target_item_id \
          FROM context_links",
     )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-        ))
-    })?;
-    let mut adj: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
-    for r in rows {
-        let (st, si, tt, ti) = r?;
-        let a = (st, si);
-        let b = (tt, ti);
+    let mut adj: Adjacency = FxHashMap::default();
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let st = r.get_ref(0)?.as_str()?;
+        let si = r.get_ref(1)?.as_str()?;
+        let tt = r.get_ref(2)?.as_str()?;
+        let ti = r.get_ref(3)?.as_str()?;
+        let a = NodeKey::from_strs(st, si);
+        let b = NodeKey::from_strs(tt, ti);
         adj.entry(a.clone()).or_default().push(b.clone());
         adj.entry(b).or_default().push(a);
     }
     Ok(adj)
 }
 
-fn code_node_ids(conn: &Connection) -> Result<HashMap<String, String>> {
+fn code_node_ids(conn: &Connection) -> Result<FxHashMap<String, i64>> {
     let mut stmt =
         conn.prepare("SELECT path, id FROM code_nodes WHERE kind = 'file' AND symbol = ''")?;
-    let rows = stmt.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.to_string()))
-    })?;
-    rows.collect::<std::result::Result<HashMap<_, _>, _>>()
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    rows.collect::<std::result::Result<FxHashMap<_, _>, _>>()
         .map_err(Into::into)
 }
 
-/// BFS hop distance to the nearest decision or system_pattern.
-fn bfs_hops(
-    adj: &HashMap<(String, String), Vec<(String, String)>>,
-    start: (&str, &str),
-) -> Option<f64> {
-    let start = (start.0.to_string(), start.1.to_string());
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    seen.insert(start.clone());
-    let mut frontier = VecDeque::from([(start, 0u64)]);
-    while let Some((node, d)) = frontier.pop_front() {
-        if node.0 == "decision" || node.0 == "system_pattern" {
-            return Some(d as f64);
+/// Multi-source O(V + E) BFS distance from the set of `decision` and
+/// `system_pattern` nodes across the undirected link graph.
+fn compute_hop_distances(adj: &Adjacency) -> FxHashMap<NodeKey, u32> {
+    let mut dist: FxHashMap<NodeKey, u32> =
+        FxHashMap::with_capacity_and_hasher(adj.len(), Default::default());
+    let mut frontier: VecDeque<(NodeKey, u32)> = VecDeque::new();
+    for node in adj.keys() {
+        if matches!(node.kind, NodeKind::Decision | NodeKind::SystemPattern) {
+            dist.insert(node.clone(), 0);
+            frontier.push_back((node.clone(), 0));
         }
-        if let Some(next) = adj.get(&node) {
-            for n in next {
-                if seen.insert(n.clone()) {
-                    frontier.push_back((n.clone(), d + 1));
+    }
+    while let Some((node, d)) = frontier.pop_front() {
+        if let Some(neighbors) = adj.get(&node) {
+            let next_d = d + 1;
+            for nbr in neighbors {
+                if let Entry::Vacant(slot) = dist.entry(nbr.clone()) {
+                    slot.insert(next_d);
+                    frontier.push_back((nbr.clone(), next_d));
                 }
             }
         }
     }
-    None
+    dist
 }
 
 /// Workspace-relative files under the given paths (existing `check` convention:
 /// `ignore::WalkBuilder`, hidden dirs skipped, workspace-relative output).
-fn walk_files(root: &Path, paths: &[String]) -> Result<HashSet<String>> {
-    let mut files = HashSet::new();
+fn walk_files(root: &Path, paths: &[String]) -> Result<FxHashSet<String>> {
+    let mut files = FxHashSet::default();
     if paths.is_empty() {
         for result in ignore::WalkBuilder::new(root).build() {
             let Ok(entry) = result else { continue };
@@ -252,7 +273,7 @@ fn walk_files(root: &Path, paths: &[String]) -> Result<HashSet<String>> {
 
 /// Paths changed between `<base>...HEAD` (or plain `<base>` when the
 /// merge-base range is empty, e.g. a fresh branch).
-fn diff_files(root: &Path, base: &str) -> Result<HashSet<String>> {
+fn diff_files(root: &Path, base: &str) -> Result<FxHashSet<String>> {
     let spec = format!("{}...HEAD", base);
     let mut out = std::process::Command::new("git")
         .arg("-C")

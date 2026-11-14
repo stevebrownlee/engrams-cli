@@ -312,7 +312,7 @@ fn test_prime_budget_respected() {
         "budget trims but never empties the payload: {served} served"
     );
 
-    let mut payload = prime.clone();
+    let mut payload = prime;
     payload.as_object_mut().unwrap().remove("budget");
     let bytes = serde_json::to_vec(&payload).unwrap().len();
     assert!(

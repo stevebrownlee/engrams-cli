@@ -62,41 +62,42 @@ pub fn handle(
         sql.push_str(" WHERE timestamp >= ?1");
     }
     sql.push_str(" GROUP BY command ORDER BY command");
-    let mut stmt = conn.prepare(&sql)?;
-    let bind_since = since_ts.clone();
-    let rows = stmt.query_map(rusqlite::params_from_iter(bind_since.iter()), |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, i64>(4)?,
-        ))
-    })?;
-
     let mut commands = serde_json::Map::new();
     let mut total_calls = 0i64;
-    for r in rows {
-        let (cmd, calls, hits, miss, distinct) = r?;
-        total_calls += calls;
-        let mut entry = serde_json::Map::new();
-        entry.insert("calls".into(), json!(calls));
-        match cmd.as_str() {
-            "advise" => {
-                entry.insert("constraints_fired".into(), json!(hits));
-                entry.insert("distinct_targets".into(), json!(distinct));
+    {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(since_ts.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+
+        for r in rows {
+            let (cmd, calls, hits, miss, distinct) = r?;
+            total_calls += calls;
+            let mut entry = serde_json::Map::new();
+            entry.insert("calls".into(), json!(calls));
+            match cmd.as_str() {
+                "advise" => {
+                    entry.insert("constraints_fired".into(), json!(hits));
+                    entry.insert("distinct_targets".into(), json!(distinct));
+                }
+                "relevant" => {
+                    entry.insert("decisions_surfaced".into(), json!(hits));
+                }
+                "query" => {
+                    entry.insert("zero_hit".into(), json!(miss));
+                }
+                _ => {
+                    entry.insert("hits".into(), json!(hits));
+                }
             }
-            "relevant" => {
-                entry.insert("decisions_surfaced".into(), json!(hits));
-            }
-            "query" => {
-                entry.insert("zero_hit".into(), json!(miss));
-            }
-            _ => {
-                entry.insert("hits".into(), json!(hits));
-            }
+            commands.insert(cmd, Value::Object(entry));
         }
-        commands.insert(cmd, Value::Object(entry));
     }
 
     let mut out = serde_json::Map::new();
@@ -189,5 +190,95 @@ fn parse_since(s: &str) -> Result<String> {
         "y" => Duration::days(n * 365),
         _ => return Err(rel_err()),
     };
-    Ok((Utc::now() + delta).to_rfc3339_opts(SecondsFormat::Secs, true))
+    Ok((Utc::now() - delta).to_rfc3339_opts(SecondsFormat::Secs, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_since_relative_spans_are_in_past() {
+        let cases = [
+            ("15m", Duration::minutes(15)),
+            ("48h", Duration::hours(48)),
+            ("7d", Duration::days(7)),
+            ("2w", Duration::weeks(2)),
+            ("3mo", Duration::days(90)),
+            ("1y", Duration::days(365)),
+        ];
+
+        for (input, expected_delta) in cases {
+            let before = Utc::now();
+            let parsed_str = parse_since(input).unwrap();
+            let after = Utc::now();
+
+            let parsed = DateTime::<Utc>::from_str(&parsed_str).unwrap();
+            assert!(
+                parsed < after,
+                "expected {input} ({parsed_str}) to be in the past (< {after})"
+            );
+            let min_ts = before - expected_delta - Duration::seconds(2);
+            let max_ts = after - expected_delta + Duration::seconds(2);
+            assert!(
+                parsed >= min_ts && parsed <= max_ts,
+                "{input} produced {parsed}, expected within [{min_ts}, {max_ts}]"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_since_rfc3339_and_invalid_inputs() {
+        assert_eq!(
+            parse_since("2026-01-15T10:30:00Z").unwrap(),
+            "2026-01-15T10:30:00Z"
+        );
+        assert_eq!(
+            parse_since("2026-01-15T12:30:00+02:00").unwrap(),
+            "2026-01-15T10:30:00Z"
+        );
+
+        for invalid in ["", "0w", "-2d", "2x", "abc", "w2"] {
+            assert!(
+                parse_since(invalid).is_err(),
+                "expected error for {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_handle_since_2w_includes_recent_and_excludes_old() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::schema::SCHEMA).unwrap();
+
+        let old_ts = (Utc::now() - Duration::days(30)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        conn.execute(
+            "INSERT INTO usage_log (timestamp, command, arg, hits, miss, session) \
+             VALUES (?1, 'query', 'stale_term', 0, 1, NULL)",
+            params![old_ts],
+        )
+        .unwrap();
+
+        record(&conn, "query", "fresh_hit", 3, false);
+        record(&conn, "query", "fresh_miss", 0, true);
+        record(&conn, "advise", "src/main.rs", 2, false);
+
+        let all = handle(&conn, None, false, false).unwrap();
+        assert_eq!(all["total_calls"], 4);
+
+        let recent = handle(&conn, Some("2w".to_string()), false, false).unwrap();
+        assert_eq!(recent["total_calls"], 3);
+        assert_eq!(recent["commands"]["query"]["calls"], 2);
+        assert_eq!(recent["commands"]["query"]["zero_hit"], 1);
+        assert_eq!(recent["commands"]["advise"]["calls"], 1);
+        assert_eq!(recent["commands"]["advise"]["constraints_fired"], 2);
+
+        let misses = handle(&conn, Some("2w".to_string()), false, true).unwrap();
+        let miss_arr = misses["misses"].as_array().unwrap();
+        assert_eq!(miss_arr.len(), 1);
+        assert_eq!(miss_arr[0]["query"], "fresh_miss");
+
+        let daily = handle(&conn, Some("2w".to_string()), true, false).unwrap();
+        assert_eq!(daily["daily"].as_array().unwrap().len(), 2);
+    }
 }

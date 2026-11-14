@@ -87,25 +87,28 @@ pub fn handle(conn: &Connection, cmd: LinkCmd) -> Result<Value> {
                 None => Vec::new(),
             };
             if !force && !violations.is_empty() {
-                anyhow::bail!(
-                    "{}",
-                    violations
-                        .iter()
-                        .map(|(_, msg)| msg.as_str())
-                        .collect::<Vec<_>>()
-                        .join("; ")
+                let mut joined = String::with_capacity(
+                    violations.iter().map(|(_, m)| m.len()).sum::<usize>()
+                        + violations.len().saturating_sub(1) * 2,
                 );
+                for (i, (_, msg)) in violations.iter().enumerate() {
+                    if i > 0 {
+                        joined.push_str("; ");
+                    }
+                    joined.push_str(msg);
+                }
+                anyhow::bail!("{joined}");
             }
 
             let timestamp = now();
             conn.execute(
                 "INSERT INTO context_links (source_item_type, source_item_id, target_item_type, target_item_id, relationship_type, description, timestamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![source_type.as_str(), source_id, target_type.as_str(), target_id, canonical_rel, description, timestamp],
+                params![source_type.as_str(), source_id, target_type.as_str(), target_id, canonical_rel.as_ref(), description, timestamp],
             )?;
 
             let id = conn.last_insert_rowid();
             let mut result = get_link(conn, id)?;
-            if crate::ops::graph::rel::lookup(&canonical_rel).is_none() {
+            if spec_opt.is_none() {
                 if let Value::Object(map) = &mut result {
                     map.insert("unknown_rel".into(), Value::Bool(true));
                 }

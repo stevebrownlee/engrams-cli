@@ -894,6 +894,7 @@ pub fn member_anchors(conn: &Connection, schema_id: i64) -> Result<Vec<String>> 
          JOIN context_links l ON l.relationship_type = 'member_of' \
           AND l.target_item_type = 'schema' AND l.target_item_id = ?1 \
           AND l.source_item_type = a.item_type \
+          AND a.item_id = CAST(l.source_item_id AS INTEGER) \
           AND l.source_item_id = CAST(a.item_id AS TEXT) \
          ORDER BY a.path",
     )?;
@@ -907,13 +908,18 @@ pub fn member_anchors(conn: &Connection, schema_id: i64) -> Result<Vec<String>> 
 pub fn neighborhood(conn: &Connection, schema_id: i64) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(
         "SELECT s.id, s.name, COUNT(*) AS shared \
-         FROM schemas s \
-         JOIN context_links l ON l.relationship_type = 'member_of' \
-          AND l.target_item_type = 'schema' AND l.target_item_id = s.id \
-         WHERE s.id != ?1 AND l.source_item_type || ':' || l.source_item_id IN \
-           (SELECT source_item_type || ':' || source_item_id FROM context_links \
-            WHERE relationship_type = 'member_of' AND target_item_type = 'schema' \
-            AND target_item_id = ?1) \
+         FROM ( \
+           SELECT DISTINCT source_item_type, source_item_id FROM context_links \
+           WHERE relationship_type = 'member_of' \
+             AND target_item_type = 'schema' AND target_item_id = CAST(?1 AS TEXT) \
+         ) m \
+         JOIN context_links l ON l.source_item_type = m.source_item_type \
+          AND l.source_item_id = m.source_item_id \
+          AND l.relationship_type = 'member_of' \
+          AND l.target_item_type = 'schema' \
+         JOIN schemas s ON s.id = CAST(l.target_item_id AS INTEGER) \
+          AND l.target_item_id = CAST(s.id AS TEXT) \
+         WHERE s.id != ?1 \
          GROUP BY s.id ORDER BY shared DESC, s.id LIMIT 5",
     )?;
     let rows = stmt.query_map([schema_id], |r| {
@@ -948,6 +954,7 @@ pub fn active_for_members(conn: &Connection, members: &[(String, i64)]) -> Resul
          JOIN context_links l ON l.relationship_type = 'member_of' \
           AND l.target_item_type = 'schema' AND l.target_item_id = s.id \
          LEFT JOIN item_anchors a ON a.item_type = l.source_item_type \
+          AND a.item_id = CAST(l.source_item_id AS INTEGER) \
           AND l.source_item_id = CAST(a.item_id AS TEXT) \
          WHERE s.status = 'active' AND ({}) \
          GROUP BY s.id ORDER BY s.id",
@@ -1365,6 +1372,124 @@ mod tests {
         assert_eq!(
             q_scope_path[0]["matched_by"],
             json!({"via": "scope_path", "value": "manuscript"})
+        );
+    }
+
+    fn explain_details(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn member_anchors_active_for_members_and_neighborhood_use_sargable_indexes() {
+        let conn = mem_db();
+
+        let member_anchors_plan = explain_details(
+            &conn,
+            "SELECT DISTINCT a.path FROM item_anchors a \
+             JOIN context_links l ON l.relationship_type = 'member_of' \
+              AND l.target_item_type = 'schema' AND l.target_item_id = '1' \
+              AND l.source_item_type = a.item_type \
+              AND a.item_id = CAST(l.source_item_id AS INTEGER) \
+              AND l.source_item_id = CAST(a.item_id AS TEXT) \
+             ORDER BY a.path",
+        );
+        assert!(
+            member_anchors_plan.iter().any(|d| {
+                d.contains("(item_type=? AND item_id=?)")
+                    && (d.contains("idx_anchors_item")
+                        || d.contains("sqlite_autoindex_item_anchors_1"))
+            }),
+            "member_anchors must seek item_anchors by (item_type, item_id): {member_anchors_plan:?}"
+        );
+        assert!(
+            !member_anchors_plan.iter().any(|d| d.contains("SCAN a")),
+            "member_anchors must not full-scan item_anchors: {member_anchors_plan:?}"
+        );
+
+        let active_plan = explain_details(
+            &conn,
+            "SELECT s.id, s.name, s.statement, s.summary, s.scope_json, s.kind, MIN(a.path) \
+             FROM schemas s \
+             JOIN context_links l ON l.relationship_type = 'member_of' \
+              AND l.target_item_type = 'schema' AND l.target_item_id = s.id \
+             LEFT JOIN item_anchors a ON a.item_type = l.source_item_type \
+              AND a.item_id = CAST(l.source_item_id AS INTEGER) \
+              AND l.source_item_id = CAST(a.item_id AS TEXT) \
+             WHERE s.status = 'active' AND (l.source_item_type = 'decision' AND l.source_item_id = '1') \
+             GROUP BY s.id ORDER BY s.id",
+        );
+        assert!(
+            active_plan.iter().any(|d| {
+                d.contains("(item_type=? AND item_id=?)")
+                    && (d.contains("idx_anchors_item")
+                        || d.contains("sqlite_autoindex_item_anchors_1"))
+            }),
+            "active_for_members must seek item_anchors by (item_type, item_id): {active_plan:?}"
+        );
+
+        let hood_plan = explain_details(
+            &conn,
+            "SELECT s.id, s.name, COUNT(*) AS shared \
+             FROM ( \
+               SELECT DISTINCT source_item_type, source_item_id FROM context_links \
+               WHERE relationship_type = 'member_of' \
+                 AND target_item_type = 'schema' AND target_item_id = CAST(1 AS TEXT) \
+             ) m \
+             JOIN context_links l ON l.source_item_type = m.source_item_type \
+              AND l.source_item_id = m.source_item_id \
+              AND l.relationship_type = 'member_of' \
+              AND l.target_item_type = 'schema' \
+             JOIN schemas s ON s.id = CAST(l.target_item_id AS INTEGER) \
+              AND l.target_item_id = CAST(s.id AS TEXT) \
+             WHERE s.id != 1 \
+             GROUP BY s.id ORDER BY shared DESC, s.id LIMIT 5",
+        );
+        assert!(
+            hood_plan.iter().any(|d| d.contains("ix_links_target")),
+            "neighborhood must use ix_links_target: {hood_plan:?}"
+        );
+        assert!(
+            hood_plan.iter().any(|d| d.contains("ix_links_source")),
+            "neighborhood must use ix_links_source: {hood_plan:?}"
+        );
+        assert!(
+            !hood_plan.iter().any(|d| {
+                d.starts_with("SCAN context_links")
+                    || d.starts_with("SCAN l")
+                    || d.starts_with("SCAN schemas")
+                    || d.starts_with("SCAN s")
+            }),
+            "neighborhood must avoid full table scans on context_links/schemas: {hood_plan:?}"
+        );
+    }
+
+    #[test]
+    fn neighborhood_orders_by_shared_members_and_dedups_source_membership() {
+        let conn = mem_db();
+        schema_with_tags(&conn, 1, "alpha", "agent", &["a"]);
+        schema_with_tags(&conn, 2, "beta", "agent", &["b"]);
+        schema_with_tags(&conn, 3, "gamma", "agent", &["c"]);
+        // Duplicate member_of row on schema 1 must not double-count shared members.
+        member(&conn, 1, "decision", 10);
+        member(&conn, 1, "decision", 10);
+        member(&conn, 1, "decision", 20);
+        member(&conn, 1, "system_pattern", 30);
+
+        member(&conn, 2, "decision", 10);
+        member(&conn, 3, "decision", 10);
+        member(&conn, 3, "system_pattern", 30);
+
+        let hood = neighborhood(&conn, 1).unwrap();
+        assert_eq!(
+            hood,
+            vec![
+                json!({"id": 3, "name": "gamma", "shared_members": 2}),
+                json!({"id": 2, "name": "beta", "shared_members": 1}),
+            ]
         );
     }
 }

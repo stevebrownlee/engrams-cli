@@ -55,6 +55,7 @@ pub(crate) struct Confirmed {
     pub(crate) id: i64,
     pub(crate) name: String,
     pub(crate) members: Vec<String>,
+    pub(crate) knowledge_members: Vec<String>,
 }
 
 /// All confirmed schemas with their member sets, ordered by schema id.
@@ -81,14 +82,28 @@ pub(crate) fn confirmed_schemas(conn: &Connection) -> Result<Vec<Confirmed>> {
     let mut out: Vec<Confirmed> = Vec::new();
     for r in rows {
         let (id, name, kind, member_id) = r?;
+        let is_knowledge = kind != "schema" && kind != "code";
         let key = format!("{kind}:{member_id}");
         match out.last_mut() {
-            Some(c) if c.id == id => c.members.push(key),
-            _ => out.push(Confirmed {
-                id,
-                name,
-                members: vec![key],
-            }),
+            Some(c) if c.id == id => {
+                if is_knowledge {
+                    c.knowledge_members.push(key.clone());
+                }
+                c.members.push(key);
+            }
+            _ => {
+                let knowledge_members = if is_knowledge {
+                    vec![key.clone()]
+                } else {
+                    Vec::new()
+                };
+                out.push(Confirmed {
+                    id,
+                    name,
+                    members: vec![key],
+                    knowledge_members,
+                });
+            }
         }
     }
     Ok(out)

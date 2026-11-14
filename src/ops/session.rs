@@ -14,6 +14,7 @@
 use anyhow::Result;
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 #[allow(clippy::too_many_arguments)]
@@ -206,21 +207,11 @@ fn validate_pr(conn: &Connection, url: &str) -> Result<PrValidation> {
     })
 }
 
+#[derive(Serialize)]
 struct PrValidation {
     gate_ok: bool,
     linked_decision: bool,
     anchored_code_files: Vec<String>,
-}
-
-impl serde::Serialize for PrValidation {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        json!({
-            "gate_ok": self.gate_ok,
-            "linked_decision": self.linked_decision,
-            "anchored_code_files": self.anchored_code_files,
-        })
-        .serialize(s)
-    }
 }
 
 /// Recorded closes: totals plus the most recent rows.

@@ -66,11 +66,7 @@ struct Row {
     centroid_json: String,
 }
 
-fn row_json(
-    counts: &std::collections::HashMap<i64, i64>,
-    guided: &std::collections::HashMap<i64, usize>,
-    r: &Row,
-) -> Value {
+fn format_row_json(member_count: i64, guided: usize, r: &Row) -> Value {
     let centroid: Value = serde_json::from_str(&r.centroid_json).unwrap_or(Value::Null);
     json!({
         "id": r.id,
@@ -81,12 +77,43 @@ fn row_json(
         "scope": retrieval::parse_scope(&r.scope_json),
         "status": r.status,
         "kind": r.kind,
-        "member_count": counts.get(&r.id).copied().unwrap_or(0),
-        "guided": guided.get(&r.id).copied().unwrap_or(0),
+        "member_count": member_count,
+        "guided": guided,
         "updated_at": r.updated_at,
         "last_confirmed_at": r.last_confirmed_at,
         "centroid": centroid,
     })
+}
+
+fn row_json(
+    counts: &std::collections::HashMap<i64, i64>,
+    guided: &std::collections::HashMap<i64, usize>,
+    r: &Row,
+) -> Value {
+    format_row_json(
+        counts.get(&r.id).copied().unwrap_or(0),
+        guided.get(&r.id).copied().unwrap_or(0),
+        r,
+    )
+}
+
+fn member_count_for(conn: &Connection, schema_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM context_links \
+         WHERE relationship_type = 'member_of' AND target_item_type = 'schema' \
+          AND target_item_id = ?1",
+        [schema_id.to_string()],
+        |r| r.get(0),
+    )?)
+}
+
+fn guided_count_for(conn: &Connection, schema_id: i64) -> Result<usize> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM retrieval_surfaces \
+         WHERE node_kind = 'schema' AND node_id = ?1",
+        [schema_id],
+        |r| r.get(0),
+    )?)
 }
 
 /// List confirmed schemas, ranked. `status` filters on the DDL vocabulary.
@@ -197,8 +224,8 @@ fn slug_fold(name: &str) -> String {
 pub fn show(conn: &Connection, target: &str) -> Result<Value> {
     let id = resolve_schema(conn, target)?
         .ok_or_else(|| anyhow::anyhow!("no schema matches '{target}'"))?;
-    let counts = member_counts(conn)?;
-    let guided = retrieval::surface_counts(conn)?;
+    let member_count = member_count_for(conn, id)?;
+    let guided = guided_count_for(conn, id)?;
     let row: Row = conn.query_row(
         "SELECT name, statement, summary, summary_source, scope_json, status, kind, \
          kind_reasons_json, updated_at, last_confirmed_at, centroid_json, id \
@@ -225,7 +252,7 @@ pub fn show(conn: &Connection, target: &str) -> Result<Value> {
     let total = members.len();
     let cap = total.min(retrieval::MEMBER_ENRICHMENT_CAP);
     let enriched = retrieval::enrich_members(conn, &members[..cap])?;
-    let mut out = row_json(&counts, &guided, &row);
+    let mut out = format_row_json(member_count, guided, &row);
     out["members"] = Value::Array(enriched);
     out["origin"] = retrieval::origin_for_schema(conn, id)?;
     // Confirm-time reason sentences, projected as a JSON array; the v14

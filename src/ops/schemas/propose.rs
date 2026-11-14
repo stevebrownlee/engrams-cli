@@ -458,12 +458,14 @@ pub(crate) fn validate_proposal(
     if statement_trimmed.is_empty() {
         bail!("statement cannot be empty");
     }
-    let claim_tokens = super::assimilate::item_tokens(statement_trimmed, &[]);
-    let claim_strs: Vec<&str> = claim_tokens.iter().map(String::as_str).collect();
+    let claim_tokens: Vec<String> = super::assimilate::item_tokens(statement_trimmed, &[])
+        .into_iter()
+        .collect();
     for note in &member_notes {
-        let note_tokens = super::assimilate::item_tokens(&note.text, &[]);
-        let note_strs: Vec<&str> = note_tokens.iter().map(String::as_str).collect();
-        let overlap = jaccard(&claim_strs, &note_strs);
+        let note_tokens: Vec<String> = super::assimilate::item_tokens(&note.text, &[])
+            .into_iter()
+            .collect();
+        let overlap = jaccard(&claim_tokens, &note_tokens);
         if overlap >= RESTATEMENT_GATE {
             bail!(
                 "statement repeats {} (overlap {overlap:.2} >= {RESTATEMENT_GATE})",
@@ -510,7 +512,28 @@ fn explicit_paths_slice(scope_paths: Option<&[String]>) -> Option<&[String]> {
     scope_paths
 }
 
+#[inline]
+fn is_canonical_utc_rfc3339(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && b[11..13].iter().all(u8::is_ascii_digit)
+        && b[14..16].iter().all(u8::is_ascii_digit)
+        && b[17..19].iter().all(u8::is_ascii_digit)
+}
+
 pub(crate) fn is_timestamp_newer(note_ts: &str, decided_at: &str) -> bool {
+    if is_canonical_utc_rfc3339(note_ts) && is_canonical_utc_rfc3339(decided_at) {
+        return note_ts.as_bytes() > decided_at.as_bytes();
+    }
     if let (Ok(n), Ok(d)) = (
         chrono::DateTime::parse_from_rfc3339(note_ts),
         chrono::DateTime::parse_from_rfc3339(decided_at),
@@ -736,8 +759,6 @@ pub fn propose(
         name,
     )?;
 
-    let member_strs: Vec<&str> = validated.members.iter().map(String::as_str).collect();
-
     // Checks 7 and 8: pending and rejected proposal overlap (bypassed by --force).
     if !force {
         // Check 7: pending proposal overlap >= JACCARD_IDENTITY.
@@ -750,8 +771,7 @@ pub fn propose(
         for row in pending_rows {
             let (id, members_json) = row?;
             let stored: Vec<String> = serde_json::from_str(&members_json).unwrap_or_default();
-            let stored_strs: Vec<&str> = stored.iter().map(String::as_str).collect();
-            let overlap = jaccard(&member_strs, &stored_strs);
+            let overlap = jaccard(&validated.members, &stored);
             if overlap >= JACCARD_IDENTITY {
                 similar.push(json!({
                     "id": id,
@@ -783,8 +803,7 @@ pub fn propose(
         for row in rej_rows {
             let (id, members_json, decided_at, reason) = row?;
             let stored: Vec<String> = serde_json::from_str(&members_json).unwrap_or_default();
-            let stored_strs: Vec<&str> = stored.iter().map(String::as_str).collect();
-            let overlap = jaccard(&member_strs, &stored_strs);
+            let overlap = jaccard(&validated.members, &stored);
             if overlap >= JACCARD_IDENTITY {
                 let has_newer = match decided_at.as_deref() {
                     Some(dec_ts) => validated
@@ -1745,5 +1764,31 @@ mod tests {
         assert_eq!(cand_out["proposal"]["lens"], "fiction");
         assert_eq!(cand_out["proposal"]["members"], json!(members));
         assert!(cand_out.get("dropped_code_members").is_none());
+    }
+
+    #[test]
+    fn is_timestamp_newer_fast_paths_canonical_utc_and_parses_offsets() {
+        assert!(is_timestamp_newer(
+            "2026-05-02T00:00:00Z",
+            "2026-05-01T23:59:59Z"
+        ));
+        assert!(!is_timestamp_newer(
+            "2026-05-01T23:59:59Z",
+            "2026-05-01T23:59:59Z"
+        ));
+        assert!(!is_timestamp_newer(
+            "2026-05-01T00:00:00Z",
+            "2026-05-02T00:00:00Z"
+        ));
+        // 01:00+02:00 is 23:00Z the previous day, so NOT newer than 00:00Z.
+        assert!(!is_timestamp_newer(
+            "2026-05-02T01:00:00+02:00",
+            "2026-05-02T00:00:00Z"
+        ));
+        // 03:00+02:00 is 01:00Z, which IS newer than 00:00Z.
+        assert!(is_timestamp_newer(
+            "2026-05-02T03:00:00+02:00",
+            "2026-05-02T00:00:00Z"
+        ));
     }
 }

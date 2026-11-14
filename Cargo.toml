@@ -34,4 +34,5 @@ features = ["clock"]
 
 [profile.release]
 lto = "thin"
+codegen-units = 1
 strip = true

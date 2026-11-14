@@ -282,7 +282,7 @@ pub enum Command {
     Consolidate(ConsolidateCmd),
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Clone, Copy, Debug)]
 pub struct PruneCmd {
     /// Retention threshold below which items are pruned (default: 0.1)
     #[arg(long)]
@@ -292,7 +292,7 @@ pub struct PruneCmd {
     pub dry_run: bool,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Clone, Copy, Debug)]
 pub struct ConsolidateCmd {
     /// Insert candidates as patterns with derived_from evidence links
     /// (default: propose only)
@@ -673,6 +673,9 @@ pub enum DecisionCmd {
         /// Include superseded decisions
         #[arg(long)]
         all: bool,
+        /// Include soft-archived items in results
+        #[arg(long)]
+        include_archived: bool,
         /// Free-text filter (FTS, convention-aware: snake_case/camelCase/kebab)
         #[arg(long)]
         filter: Option<String>,
@@ -698,6 +701,9 @@ pub enum DecisionCmd {
         /// Include superseded decisions
         #[arg(long)]
         all: bool,
+        /// Include soft-archived items in results
+        #[arg(long)]
+        include_archived: bool,
         /// Enable snippets with FTS highlights
         #[arg(long)]
         snippets: bool,
@@ -889,6 +895,9 @@ pub enum PatternCmd {
         tags: Vec<String>,
         #[arg(long, default_value_t = 20)]
         limit: i64,
+        /// Include soft-archived items in results
+        #[arg(long)]
+        include_archived: bool,
     },
     /// Get a specific decision by ID
     Get {

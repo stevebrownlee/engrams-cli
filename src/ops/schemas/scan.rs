@@ -16,9 +16,10 @@ use chrono::{SecondsFormat, Utc};
 use rusqlite::Connection;
 use serde_json::json;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 #[cfg(test)]
 use std::fmt::Write as _;
+
+use crate::models::FxHashMap;
 
 pub(crate) use super::gates::jaccard;
 use super::gates::{
@@ -34,7 +35,7 @@ fn now() -> String {
 
 /// Canonical member string: `kind:id` in the database's kind spelling.
 fn member_string(key: &NodeKey) -> String {
-    format!("{}:{}", key.0, key.1)
+    super::super::graph::model::fmt_node(key)
 }
 
 /// Sorted member strings; the staging identity unit.
@@ -106,23 +107,32 @@ fn load_stored(conn: &Connection) -> Result<Vec<Stored>> {
     Ok(out)
 }
 
-/// Rows of retrieval telemetry per touched node, read once: the store is
-/// rolling-window pruned, so this is bounded. Reward hits for a candidate
-/// are the sum over its members — read-only against telemetry.
-fn telemetry_counts(conn: &Connection) -> Result<HashMap<String, HashMap<i64, i64>>> {
-    let mut stmt = conn.prepare("SELECT node_kind, node_id FROM retrieval_surfaces")?;
+/// Rows of retrieval telemetry per touched node, aggregated in SQL over
+/// `idx_retrieval_surfaces_node` instead of streaming raw telemetry rows
+/// into Rust. Reward hits for a candidate are the sum over its members.
+pub(crate) fn node_surface_counts(
+    conn: &Connection,
+) -> Result<FxHashMap<String, FxHashMap<i64, i64>>> {
+    let mut stmt = conn.prepare(
+        "SELECT node_kind, node_id, COUNT(*) FROM retrieval_surfaces \
+         GROUP BY node_kind, node_id",
+    )?;
     let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
     })?;
-    let mut counts: HashMap<String, HashMap<i64, i64>> = HashMap::new();
+    let mut counts: FxHashMap<String, FxHashMap<i64, i64>> = FxHashMap::default();
     for r in rows {
-        let (kind, id) = r?;
-        *counts.entry(kind).or_default().entry(id).or_insert(0) += 1;
+        let (kind, id, n) = r?;
+        counts.entry(kind).or_default().insert(id, n);
     }
     Ok(counts)
 }
 
-fn reward_hits(members: &[String], telemetry: &HashMap<String, HashMap<i64, i64>>) -> i64 {
+fn reward_hits(members: &[String], telemetry: &FxHashMap<String, FxHashMap<i64, i64>>) -> i64 {
     members
         .iter()
         .filter_map(|m| m.split_once(':'))
@@ -155,20 +165,10 @@ fn kind_rank(kind: &str) -> u8 {
 /// lexicographically smaller member set. Each cluster pairs with at most
 /// one row and each row with at most one cluster.
 fn assign(clusters: &[Vec<String>], stored: &[Stored]) -> Vec<Option<usize>> {
-    // Borrowed member views built once: the pair loop never re-collects
-    // and never copies strings.
-    let crefs: Vec<Vec<&str>> = clusters
-        .iter()
-        .map(|m| m.iter().map(String::as_str).collect())
-        .collect();
-    let srefs: Vec<Vec<&str>> = stored
-        .iter()
-        .map(|s| s.members.iter().map(String::as_str).collect())
-        .collect();
     let mut pairs: Vec<(usize, usize, f64)> = Vec::with_capacity(clusters.len() * stored.len());
-    for (ci, cref) in crefs.iter().enumerate() {
-        for (si, sref) in srefs.iter().enumerate() {
-            let j = jaccard(cref, sref);
+    for (ci, cluster) in clusters.iter().enumerate() {
+        for (si, s) in stored.iter().enumerate() {
+            let j = jaccard(cluster, &s.members);
             if j >= JACCARD_IDENTITY {
                 pairs.push((ci, si, j));
             }
@@ -199,46 +199,46 @@ fn assign(clusters: &[Vec<String>], stored: &[Stored]) -> Vec<Option<usize>> {
 /// and may re-match later.
 fn upsert(
     conn: &Connection,
+    sig: &str,
     members: &[String],
     density: f64,
     reward: i64,
     matched: Option<&Stored>,
     ts: &str,
 ) -> Result<(i64, i64, i64)> {
-    let sig = signature(members);
     let members_json = serde_json::to_string(members)?;
     match matched {
         Some(s) => {
             let removed = absent_count(&s.members, members) as i64;
             let added = absent_count(members, &s.members) as i64;
             let stability = s.stability_count + 1;
-            conn.execute(
+            conn.prepare_cached(
                 "UPDATE schema_candidates SET cluster_sig = ?1, member_keys_json = ?2, \
                  density = ?3, stability_count = ?4, reward_hits = ?5, \
                  last_drift_removed = ?6, last_drift_added = ?7, last_seen_at = ?8 \
                  WHERE cluster_sig = ?9",
-                rusqlite::params![
-                    sig,
-                    members_json,
-                    density,
-                    stability,
-                    reward,
-                    removed,
-                    added,
-                    ts,
-                    s.sig
-                ],
-            )?;
+            )?
+            .execute(rusqlite::params![
+                sig,
+                members_json,
+                density,
+                stability,
+                reward,
+                removed,
+                added,
+                ts,
+                s.sig
+            ])?;
             Ok((stability, removed, added))
         }
         None => {
-            conn.execute(
+            conn.prepare_cached(
                 "INSERT INTO schema_candidates \
                  (cluster_sig, member_keys_json, density, stability_count, reward_hits, \
                   last_drift_removed, last_drift_added, first_seen_at, last_seen_at) \
                  VALUES (?1, ?2, ?3, 1, ?4, 0, 0, ?5, ?5)",
-                rusqlite::params![sig, members_json, density, reward, ts],
-            )?;
+            )?
+            .execute(rusqlite::params![sig, members_json, density, reward, ts])?;
             Ok((1, 0, 0))
         }
     }
@@ -250,24 +250,45 @@ fn upsert(
 pub fn scan(conn: &Connection) -> Result<serde_json::Value> {
     let detected = louvain::clusters(conn, &OverlayWeights::default())?;
     let stored = load_stored(conn)?;
-    let telemetry = telemetry_counts(conn)?;
+    let telemetry = node_surface_counts(conn)?;
     let ts = now();
 
     let member_sets: Vec<Vec<String>> = detected
         .iter()
         .map(|c| member_strings(&c.members))
         .collect();
+    let sigs: Vec<String> = member_sets.iter().map(|m| signature(m)).collect();
     let match_of = assign(&member_sets, &stored);
 
     // The whole staging phase is one transaction: a mid-scan crash leaves
     // stability counts un-inflated (all upserts land or none do).
     let tx = conn.unchecked_transaction()?;
-    let mut candidates = Vec::new();
+    let mut staged_meta = Vec::with_capacity(detected.len());
+    let mut passing_slices: Vec<&[String]> = Vec::new();
     for (ci, cluster) in detected.iter().enumerate() {
         let members = &member_sets[ci];
         let reward = reward_hits(members, &telemetry);
         let prev = match_of[ci].map(|si| &stored[si]);
-        let (stability, removed, added) = upsert(&tx, members, cluster.density, reward, prev, &ts)?;
+        let (stability, removed, added) =
+            upsert(&tx, &sigs[ci], members, cluster.density, reward, prev, &ts)?;
+        let pass = gates_pass(cluster.density, stability, reward);
+        if pass {
+            passing_slices.push(members.as_slice());
+        }
+        staged_meta.push((reward, stability, removed, added, pass));
+    }
+
+    let kind_batch = if passing_slices.is_empty() {
+        None
+    } else {
+        Some(super::kind::BatchLookup::load(&tx, &passing_slices)?)
+    };
+
+    let mut candidates = Vec::with_capacity(detected.len());
+    for (ci, cluster) in detected.iter().enumerate() {
+        let members = &member_sets[ci];
+        let sig = &sigs[ci];
+        let (reward, stability, removed, added, pass) = staged_meta[ci];
         let density_pass = cluster.density >= DENSITY_GATE;
         let stability_pass = stability >= STABILITY_GATE;
         let reward_pass = reward >= REWARD_GATE;
@@ -277,23 +298,26 @@ pub fn scan(conn: &Connection) -> Result<serde_json::Value> {
         // stays inside the staging transaction so a mid-scan crash cannot
         // leave labels half-refreshed. kind is a pure function of stored
         // facts, so re-labeling on every scan is idempotent (AC-7).
-        let (kind, reasons) = if density_pass && stability_pass && reward_pass {
-            let labeled = super::kind::label(&super::kind::signals(&tx, members)?);
-            tx.execute(
+        let (kind, reasons) = if pass {
+            let labeled = kind_batch
+                .as_ref()
+                .expect("loaded when passing_slices is non-empty")
+                .classify(members)?;
+            tx.prepare_cached(
                 "UPDATE schema_candidates SET kind = ?1, kind_reasons_json = ?2 \
                  WHERE cluster_sig = ?3",
-                rusqlite::params![
-                    labeled.kind.as_str(),
-                    serde_json::to_string(&labeled.reasons)?,
-                    signature(members)
-                ],
-            )?;
+            )?
+            .execute(rusqlite::params![
+                labeled.kind.as_str(),
+                serde_json::to_string(&labeled.reasons)?,
+                sig
+            ])?;
             (labeled.kind.as_str().to_string(), labeled.reasons)
         } else {
             (String::new(), Vec::new())
         };
         candidates.push(json!({
-            "cluster_sig": signature(members),
+            "cluster_sig": sig,
             "member_count": members.len(),
             "density": cluster.density,
             "stability_count": stability,
@@ -320,7 +344,7 @@ pub fn scan(conn: &Connection) -> Result<serde_json::Value> {
                 },
             },
             "failed_gates": failed_gates(cluster.density, stability, reward),
-            "gates_pass": gates_pass(cluster.density, stability, reward),
+            "gates_pass": pass,
         }));
     }
 
@@ -882,9 +906,10 @@ mod tests {
         .unwrap();
         let prev = stored_row(prev_members, 2);
         let current = mset(&[1, 2, 3, 5]);
+        let current_sig = signature(&current);
 
         let (stability, removed, added) =
-            upsert(&conn, &current, 1.0, 0, Some(&prev), "t").unwrap();
+            upsert(&conn, &current_sig, &current, 1.0, 0, Some(&prev), "t").unwrap();
         assert_eq!((stability, removed, added), (3, 1, 1));
 
         let (sig, drift_removed, drift_added, row_stability): (String, i64, i64, i64) = conn
@@ -897,5 +922,25 @@ mod tests {
             .unwrap();
         assert_eq!(sig, "decision:1,decision:2,decision:3,decision:5");
         assert_eq!((drift_removed, drift_added, row_stability), (1, 1, 3));
+    }
+
+    #[test]
+    fn node_surface_counts_aggregates_per_kind_and_id_in_sql() {
+        let conn = mem_db();
+        surface(&conn, 1, "t1");
+        surface(&conn, 1, "t2");
+        surface(&conn, 2, "t3");
+        conn.execute(
+            "INSERT INTO retrieval_surfaces (ts, cmd, arg, node_kind, node_id) \
+             VALUES ('t4', 'query', 'x', 'system_pattern', 7)",
+            [],
+        )
+        .unwrap();
+
+        let counts = node_surface_counts(&conn).unwrap();
+        assert_eq!(counts["decision"][&1], 2);
+        assert_eq!(counts["decision"][&2], 1);
+        assert_eq!(counts["system_pattern"][&7], 1);
+        assert!(!counts["decision"].contains_key(&99));
     }
 }

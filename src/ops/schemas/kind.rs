@@ -23,12 +23,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::Result;
+use anyhow::{bail, Context as _, Result};
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
+
+use crate::models::{FxHashMap, FxHashSet};
 
 use super::assimilate::{item_tokens, FIT_GATE};
-use super::confirm::{kind_table, parse_members};
 use super::scan::jaccard;
 
 /// Days of silence that separate two awake stretches of a group's
@@ -89,188 +90,498 @@ pub(super) struct Labeled {
     pub(super) reasons: Vec<String>,
 }
 
-/// Compute a candidate's [Signals] from the database.
-pub(super) fn signals(conn: &Connection, members: &[String]) -> Result<Signals> {
-    let members = parse_members(conn, members)?;
+const IN_CHUNK_SIZE: usize = 900;
 
-    let mut instants: Vec<DateTime<Utc>> = Vec::new();
-    let mut file_members = 0usize;
-    let mut checkable: Option<(i64, String)> = None; // first checkable member
-    let mut checkable_members = 0usize;
-    let mut decision_members = 0usize;
-
-    // Shared file anchors over the anchored member kinds (the same kinds
-    // centroid-building treats as anchorable).
-    let mut anchors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // Lexical surface per member for the vocabulary trigger.
-    let mut tokens: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-
-    // Loop-invariant statements, prepared once for all members.
-    let mut surface_stmt =
-        conn.prepare("SELECT ts FROM retrieval_surfaces WHERE node_kind = ?1 AND node_id = ?2")?;
-    let mut anchor_stmt =
-        conn.prepare("SELECT path FROM item_anchors WHERE item_type = ?1 AND item_id = ?2")?;
-
-    for m in &members {
-        let key = format!("{}:{}", m.kind, m.id);
-        match m.kind.as_str() {
-            "code" => file_members += 1,
-            "decision" => decision_members += 1,
-            _ => {}
-        }
-
-        // Creation instant (per-kind timestamp column) + retrieval telemetry.
-        let ts_col = match m.kind.as_str() {
-            "code" => "first_seen",
-            "schema" => "created_at",
-            _ => "timestamp",
-        };
-        if let Some(table) = kind_table(&m.kind) {
-            let ts: Option<String> = conn
-                .query_row(
-                    &format!("SELECT {ts_col} FROM {table} WHERE id = ?1"),
-                    params![m.id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(t) = ts {
-                if let Ok(parsed) = DateTime::parse_from_rfc3339(&t) {
-                    instants.push(parsed.with_timezone(&Utc));
-                }
-            }
-        }
-        {
-            let rows = surface_stmt.query_map(params![m.kind, m.id], |r| r.get::<_, String>(0))?;
-            for ts in rows {
-                if let Ok(parsed) = DateTime::parse_from_rfc3339(&ts?) {
-                    instants.push(parsed.with_timezone(&Utc));
-                }
-            }
-        }
-
-        // Checkable-rule members and the lexical/anchor surfaces.
-        match m.kind.as_str() {
-            "system_pattern" => {
-                let check_kind: Option<String> = conn
-                    .query_row(
-                        "SELECT check_kind FROM system_patterns WHERE id = ?1",
-                        params![m.id],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .flatten();
-                if let Some(check_kind) = check_kind {
-                    checkable_members += 1;
-                    if checkable.is_none() {
-                        checkable = Some((m.id, check_kind));
-                    }
-                }
-                let summary = member_summary(conn, m.kind.as_str(), m.id)?;
-                if let Some(text) = summary {
-                    tokens.insert(key.clone(), item_tokens(&text, &[]));
-                }
-            }
-            "decision" => {
-                let (summary, tags): (String, Option<String>) = conn
-                    .query_row(
-                        "SELECT summary, tags FROM decisions WHERE id = ?1",
-                        params![m.id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?
-                    .unwrap_or_default();
-                tokens.insert(
-                    key.clone(),
-                    item_tokens(&summary, &crate::models::parse_tags(tags.as_deref())),
-                );
-            }
-            "progress_entry" | "custom_data" | "code" => {
-                let summary = member_summary(conn, m.kind.as_str(), m.id)?;
-                if let Some(text) = summary {
-                    tokens.insert(key.clone(), item_tokens(&text, &[]));
-                }
-            }
-            _ => {}
-        }
-        if matches!(
-            m.kind.as_str(),
-            "decision" | "system_pattern" | "progress_entry"
-        ) {
-            let paths = anchor_stmt.query_map(params![m.kind, m.id], |r| r.get::<_, String>(0))?;
-            for p in paths {
-                anchors.entry(p?).or_default().insert(key.clone());
-            }
-        }
-    }
-
-    // Trigger surfaces, cheapest structural first; the first hit is the
-    // recorded evidence (deterministic: member order, then BTree order).
-    let mut trigger = None;
-    if let Some((id, check_kind)) = checkable {
-        trigger = Some(format!(
-            "member system_pattern:{id} carries a checkable rule ({check_kind})"
-        ));
-    }
-    if trigger.is_none() {
-        // The map dies here — move the winner out instead of cloning it.
-        if let Some((path, keys)) = anchors.into_iter().find(|(_, keys)| keys.len() >= 2) {
-            // BTree order is ascending: the two smallest keys are exactly
-            // the pair the previous Vec-indexed form printed.
-            let mut it = keys.iter();
-            trigger = Some(format!(
-                "members {} and {} share file anchor {path}",
-                it.next().unwrap(),
-                it.next().unwrap()
-            ));
-        }
-    }
-    if trigger.is_none() {
-        // Borrowed token views built once; the pair walk never copies.
-        let sets: Vec<(&String, Vec<&str>)> = tokens
-            .iter()
-            .map(|(k, v)| (k, v.iter().map(String::as_str).collect()))
-            .collect();
-        let mut best: Option<((usize, usize), f64)> = None;
-        for i in 0..sets.len() {
-            for j in (i + 1)..sets.len() {
-                let fit = jaccard(&sets[i].1, &sets[j].1);
-                if fit >= FIT_GATE && best.is_none_or(|(_, f)| fit > f) {
-                    best = Some(((i, j), fit));
-                }
-            }
-        }
-        if let Some(((i, j), fit)) = best {
-            trigger = Some(format!(
-                "members {} and {} share vocabulary (overlap {fit:.2} ≥ {FIT_GATE})",
-                sets[i].0, sets[j].0
-            ));
-        }
-    }
-
-    Ok(Signals {
-        stretches: awake_stretches(&mut instants),
-        member_count: members.len(),
-        file_members,
-        checkable_members,
-        decision_members,
-        trigger,
-    })
+struct DecisionFact {
+    timestamp: Option<DateTime<Utc>>,
+    tokens: Vec<String>,
 }
 
-/// Summary-like text for non-decision members used by the vocabulary
-/// trigger. Mirrors the fields assimilation treats as an item's lexical
-/// surface.
-fn member_summary(conn: &Connection, kind: &str, id: i64) -> Result<Option<String>> {
-    let sql = match kind {
-        "system_pattern" => {
-            "SELECT name || ' ' || COALESCE(description, '') FROM system_patterns WHERE id = ?1"
+struct PatternFact {
+    timestamp: Option<DateTime<Utc>>,
+    check_kind: Option<String>,
+    tokens: Vec<String>,
+}
+
+struct TextFact {
+    timestamp: Option<DateTime<Utc>>,
+    tokens: Vec<String>,
+}
+
+fn canonical_member_kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "decision" => Some("decision"),
+        "system_pattern" => Some("system_pattern"),
+        "progress_entry" => Some("progress_entry"),
+        "custom_data" => Some("custom_data"),
+        "code" => Some("code"),
+        "schema" => Some("schema"),
+        _ => None,
+    }
+}
+
+fn parse_utc(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+/// Preloaded member facts across one or more candidate clusters so `scan`
+/// classifies gate-passing candidates via batched `IN (...)` queries instead
+/// of per-member N+1 lookups while preserving pure deterministic classification.
+pub(super) struct BatchLookup {
+    decisions: FxHashMap<i64, DecisionFact>,
+    patterns: FxHashMap<i64, PatternFact>,
+    progress: FxHashMap<i64, TextFact>,
+    custom: FxHashMap<i64, TextFact>,
+    code: FxHashMap<i64, TextFact>,
+    schemas: FxHashMap<i64, Option<DateTime<Utc>>>,
+    surfaces: FxHashMap<(&'static str, i64), Vec<DateTime<Utc>>>,
+    anchors: FxHashMap<(&'static str, i64), Vec<String>>,
+}
+
+impl BatchLookup {
+    pub(super) fn load(conn: &Connection, clusters: &[&[String]]) -> Result<Self> {
+        let mut by_kind: FxHashMap<&'static str, FxHashSet<i64>> = FxHashMap::default();
+        for cluster in clusters {
+            for m in *cluster {
+                let Some((kind, id_str)) = m.split_once(':') else {
+                    continue;
+                };
+                let Some(canon) = canonical_member_kind(kind) else {
+                    continue;
+                };
+                if let Ok(id) = id_str.parse::<i64>() {
+                    by_kind.entry(canon).or_default().insert(id);
+                }
+            }
         }
-        "progress_entry" => "SELECT description FROM progress_entries WHERE id = ?1",
-        "custom_data" => "SELECT key FROM custom_data WHERE id = ?1",
-        "code" => "SELECT path FROM code_nodes WHERE id = ?1",
-        _ => return Ok(None),
-    };
-    Ok(conn.query_row(sql, params![id], |r| r.get(0)).optional()?)
+
+        let sorted_ids = |kind: &'static str| -> Vec<i64> {
+            let mut ids: Vec<i64> = by_kind
+                .get(kind)
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
+            ids.sort_unstable();
+            ids
+        };
+
+        let decision_ids = sorted_ids("decision");
+        let pattern_ids = sorted_ids("system_pattern");
+        let progress_ids = sorted_ids("progress_entry");
+        let custom_ids = sorted_ids("custom_data");
+        let code_ids = sorted_ids("code");
+        let schema_ids = sorted_ids("schema");
+
+        let mut decisions = FxHashMap::default();
+        for chunk in decision_ids.chunks(IN_CHUNK_SIZE) {
+            let sql = format!(
+                "SELECT id, timestamp, summary, tags FROM decisions WHERE id IN ({})",
+                crate::ops::sql_placeholders(chunk.len())
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, ts, summary, tags) = row?;
+                let parsed_tags = crate::models::parse_tags(tags.as_deref());
+                decisions.insert(
+                    id,
+                    DecisionFact {
+                        timestamp: parse_utc(&ts),
+                        tokens: item_tokens(&summary, &parsed_tags).into_iter().collect(),
+                    },
+                );
+            }
+        }
+
+        let mut patterns = FxHashMap::default();
+        for chunk in pattern_ids.chunks(IN_CHUNK_SIZE) {
+            let sql = format!(
+                "SELECT id, timestamp, check_kind, name, description \
+                 FROM system_patterns WHERE id IN ({})",
+                crate::ops::sql_placeholders(chunk.len())
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, ts, check_kind, name, description) = row?;
+                let text = format!("{name} {}", description.as_deref().unwrap_or(""));
+                patterns.insert(
+                    id,
+                    PatternFact {
+                        timestamp: parse_utc(&ts),
+                        check_kind,
+                        tokens: item_tokens(&text, &[]).into_iter().collect(),
+                    },
+                );
+            }
+        }
+
+        let mut progress = FxHashMap::default();
+        for chunk in progress_ids.chunks(IN_CHUNK_SIZE) {
+            let sql = format!(
+                "SELECT id, timestamp, description FROM progress_entries WHERE id IN ({})",
+                crate::ops::sql_placeholders(chunk.len())
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, ts, description) = row?;
+                progress.insert(
+                    id,
+                    TextFact {
+                        timestamp: parse_utc(&ts),
+                        tokens: item_tokens(&description, &[]).into_iter().collect(),
+                    },
+                );
+            }
+        }
+
+        let mut custom = FxHashMap::default();
+        for chunk in custom_ids.chunks(IN_CHUNK_SIZE) {
+            let sql = format!(
+                "SELECT id, timestamp, key FROM custom_data WHERE id IN ({})",
+                crate::ops::sql_placeholders(chunk.len())
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, ts, key) = row?;
+                custom.insert(
+                    id,
+                    TextFact {
+                        timestamp: parse_utc(&ts),
+                        tokens: item_tokens(&key, &[]).into_iter().collect(),
+                    },
+                );
+            }
+        }
+
+        let mut code = FxHashMap::default();
+        for chunk in code_ids.chunks(IN_CHUNK_SIZE) {
+            let sql = format!(
+                "SELECT id, first_seen, path FROM code_nodes WHERE id IN ({})",
+                crate::ops::sql_placeholders(chunk.len())
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, first_seen, path) = row?;
+                code.insert(
+                    id,
+                    TextFact {
+                        timestamp: parse_utc(&first_seen),
+                        tokens: item_tokens(&path, &[]).into_iter().collect(),
+                    },
+                );
+            }
+        }
+
+        let mut schemas = FxHashMap::default();
+        for chunk in schema_ids.chunks(IN_CHUNK_SIZE) {
+            let sql = format!(
+                "SELECT id, created_at FROM schemas WHERE id IN ({})",
+                crate::ops::sql_placeholders(chunk.len())
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, created_at) = row?;
+                schemas.insert(id, parse_utc(&created_at));
+            }
+        }
+
+        let mut surfaces: FxHashMap<(&'static str, i64), Vec<DateTime<Utc>>> = FxHashMap::default();
+        for (canon, ids) in [
+            ("decision", &decision_ids),
+            ("system_pattern", &pattern_ids),
+            ("progress_entry", &progress_ids),
+            ("custom_data", &custom_ids),
+            ("code", &code_ids),
+            ("schema", &schema_ids),
+        ] {
+            for chunk in ids.chunks(IN_CHUNK_SIZE) {
+                let sql = format!(
+                    "SELECT node_id, ts FROM retrieval_surfaces \
+                     WHERE node_kind = ? AND node_id IN ({})",
+                    crate::ops::sql_placeholders(chunk.len())
+                );
+                let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+                params_vec.push(&canon);
+                for id in chunk {
+                    params_vec.push(id);
+                }
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (id, ts) = row?;
+                    if let Some(parsed) = parse_utc(&ts) {
+                        surfaces.entry((canon, id)).or_default().push(parsed);
+                    }
+                }
+            }
+        }
+
+        let mut anchors: FxHashMap<(&'static str, i64), Vec<String>> = FxHashMap::default();
+        for (canon, ids) in [
+            ("decision", &decision_ids),
+            ("system_pattern", &pattern_ids),
+            ("progress_entry", &progress_ids),
+        ] {
+            for chunk in ids.chunks(IN_CHUNK_SIZE) {
+                let sql = format!(
+                    "SELECT item_id, path FROM item_anchors \
+                     WHERE item_type = ? AND item_id IN ({})",
+                    crate::ops::sql_placeholders(chunk.len())
+                );
+                let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+                params_vec.push(&canon);
+                for id in chunk {
+                    params_vec.push(id);
+                }
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (id, path) = row?;
+                    anchors.entry((canon, id)).or_default().push(path);
+                }
+            }
+        }
+
+        Ok(Self {
+            decisions,
+            patterns,
+            progress,
+            custom,
+            code,
+            schemas,
+            surfaces,
+            anchors,
+        })
+    }
+
+    fn has_member(&self, kind: &'static str, id: i64) -> bool {
+        match kind {
+            "decision" => self.decisions.contains_key(&id),
+            "system_pattern" => self.patterns.contains_key(&id),
+            "progress_entry" => self.progress.contains_key(&id),
+            "custom_data" => self.custom.contains_key(&id),
+            "code" => self.code.contains_key(&id),
+            "schema" => self.schemas.contains_key(&id),
+            _ => false,
+        }
+    }
+
+    pub(super) fn signals(&self, members: &[String]) -> Result<Signals> {
+        let mut parsed: Vec<(&'static str, i64)> = Vec::with_capacity(members.len());
+        for m in members {
+            let (kind, id_str) = m
+                .split_once(':')
+                .with_context(|| format!("malformed member key '{m}'"))?;
+            let Some(canon) = canonical_member_kind(kind) else {
+                // External graph nodes (e.g. `pr:...`) have no SQLite backing row.
+                continue;
+            };
+            let id: i64 = id_str
+                .parse()
+                .with_context(|| format!("malformed integer id in member key '{m}'"))?;
+            if !self.has_member(canon, id) {
+                bail!("member {m} has no backing row");
+            }
+            parsed.push((canon, id));
+        }
+        if parsed.is_empty() && !members.is_empty() {
+            bail!("candidate has no database entity members to promote");
+        }
+
+        let mut instants: Vec<DateTime<Utc>> = Vec::new();
+        let mut file_members = 0usize;
+        let mut checkable: Option<(i64, &str)> = None;
+        let mut checkable_members = 0usize;
+        let mut decision_members = 0usize;
+
+        let mut anchors: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        let mut tokens: BTreeMap<String, &[String]> = BTreeMap::new();
+
+        for &(canon, id) in &parsed {
+            let key = format!("{canon}:{id}");
+            match canon {
+                "code" => {
+                    file_members += 1;
+                    if let Some(fact) = self.code.get(&id) {
+                        if let Some(ts) = fact.timestamp {
+                            instants.push(ts);
+                        }
+                        tokens.insert(key.clone(), fact.tokens.as_slice());
+                    }
+                }
+                "decision" => {
+                    decision_members += 1;
+                    if let Some(fact) = self.decisions.get(&id) {
+                        if let Some(ts) = fact.timestamp {
+                            instants.push(ts);
+                        }
+                        tokens.insert(key.clone(), fact.tokens.as_slice());
+                    }
+                }
+                "system_pattern" => {
+                    if let Some(fact) = self.patterns.get(&id) {
+                        if let Some(ts) = fact.timestamp {
+                            instants.push(ts);
+                        }
+                        if let Some(ck) = fact.check_kind.as_deref() {
+                            checkable_members += 1;
+                            if checkable.is_none() {
+                                checkable = Some((id, ck));
+                            }
+                        }
+                        tokens.insert(key.clone(), fact.tokens.as_slice());
+                    }
+                }
+                "progress_entry" => {
+                    if let Some(fact) = self.progress.get(&id) {
+                        if let Some(ts) = fact.timestamp {
+                            instants.push(ts);
+                        }
+                        tokens.insert(key.clone(), fact.tokens.as_slice());
+                    }
+                }
+                "custom_data" => {
+                    if let Some(fact) = self.custom.get(&id) {
+                        if let Some(ts) = fact.timestamp {
+                            instants.push(ts);
+                        }
+                        tokens.insert(key.clone(), fact.tokens.as_slice());
+                    }
+                }
+                "schema" => {
+                    if let Some(&Some(ts)) = self.schemas.get(&id) {
+                        instants.push(ts);
+                    }
+                }
+                _ => {}
+            }
+
+            if let Some(surf_ts) = self.surfaces.get(&(canon, id)) {
+                instants.extend_from_slice(surf_ts);
+            }
+
+            if matches!(canon, "decision" | "system_pattern" | "progress_entry") {
+                if let Some(paths) = self.anchors.get(&(canon, id)) {
+                    for p in paths {
+                        anchors.entry(p.as_str()).or_default().insert(key.clone());
+                    }
+                }
+            }
+        }
+
+        // Trigger surfaces, cheapest structural first; the first hit is the
+        // recorded evidence (deterministic: member order, then BTree order).
+        let mut trigger = None;
+        if let Some((id, check_kind)) = checkable {
+            trigger = Some(format!(
+                "member system_pattern:{id} carries a checkable rule ({check_kind})"
+            ));
+        }
+        if trigger.is_none() {
+            if let Some((path, keys)) = anchors.into_iter().find(|(_, keys)| keys.len() >= 2) {
+                let mut it = keys.iter();
+                trigger = Some(format!(
+                    "members {} and {} share file anchor {path}",
+                    it.next().unwrap(),
+                    it.next().unwrap()
+                ));
+            }
+        }
+        if trigger.is_none() {
+            let sets: Vec<(String, &[String])> = tokens.into_iter().collect();
+            let mut best: Option<((usize, usize), f64)> = None;
+            for i in 0..sets.len() {
+                for j in (i + 1)..sets.len() {
+                    let fit = jaccard(sets[i].1, sets[j].1);
+                    if fit >= FIT_GATE && best.is_none_or(|(_, f)| fit > f) {
+                        best = Some(((i, j), fit));
+                    }
+                }
+            }
+            if let Some(((i, j), fit)) = best {
+                trigger = Some(format!(
+                    "members {} and {} share vocabulary (overlap {fit:.2} ≥ {FIT_GATE})",
+                    sets[i].0, sets[j].0
+                ));
+            }
+        }
+
+        Ok(Signals {
+            stretches: awake_stretches(&mut instants),
+            member_count: parsed.len(),
+            file_members,
+            checkable_members,
+            decision_members,
+            trigger,
+        })
+    }
+
+    pub(super) fn classify(&self, members: &[String]) -> Result<Labeled> {
+        Ok(label(&self.signals(members)?))
+    }
+}
+
+/// Compute a candidate's [Signals] from the database via batched lookups.
+#[cfg(test)]
+pub(super) fn signals(conn: &Connection, members: &[String]) -> Result<Signals> {
+    BatchLookup::load(conn, &[members])?.signals(members)
 }
 
 /// Split sorted activity instants into awake stretches separated by more
@@ -385,6 +696,7 @@ pub(super) fn label(s: &Signals) -> Labeled {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
 
     fn fresh() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -955,6 +1267,30 @@ mod tests {
                 "dogfood disagreements for review:\n  {}",
                 disagreements.join("\n  ")
             );
+        }
+
+        // Verify multi-cluster BatchLookup::load across the entire dogfood corpus
+        // reproduces every single-cluster classification identically.
+        let all_groups: Vec<Vec<String>> = fixture["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|grp| {
+                grp["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m.as_str().map(str::to_string))
+                    .collect()
+            })
+            .collect();
+        let group_slices: Vec<&[String]> = all_groups.iter().map(Vec::as_slice).collect();
+        let batch = BatchLookup::load(&conn, &group_slices).unwrap();
+        for members in &all_groups {
+            let batched = batch.classify(members).unwrap();
+            let single = label_of(&conn, members);
+            assert_eq!(batched.kind, single.kind);
+            assert_eq!(batched.reasons, single.reasons);
         }
     }
 }

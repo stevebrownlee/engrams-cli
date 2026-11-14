@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cli::RulesCmd;
-use crate::models::Pattern;
+use crate::models::{FxHashSet, Pattern};
 
 /// Manifest filename written into the rule output directory.
 pub const MANIFEST_FILE: &str = ".engrams-manifest.json";
@@ -92,17 +92,13 @@ pub fn staleness(conn: &Connection, root: Option<&Path>) -> Value {
 
     let mut drifted = Vec::new();
     let mut missing = Vec::new();
-    let mut manifest_ids = Vec::new();
+    let mut manifest_ids = FxHashSet::default();
 
     if let Some(rules) = manifest.get("rules").and_then(|r| r.as_array()) {
         for r in rules {
             let id = r.get("pattern_id").and_then(|v| v.as_i64()).unwrap_or(-1);
-            manifest_ids.push(id);
-            let name = r
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            manifest_ids.insert(id);
+            let name = r.get("name").and_then(|v| v.as_str()).unwrap_or("");
             match by_id.get(&id) {
                 None => missing.push(json!({"id": id, "name": name})),
                 Some(p) => {
@@ -116,7 +112,7 @@ pub fn staleness(conn: &Connection, root: Option<&Path>) -> Value {
                         || p.check_expr.as_deref() != m_expr
                         || p.severity != m_sev
                     {
-                        drifted.push(json!({"id": id, "name": p.name.clone()}));
+                        drifted.push(json!({"id": id, "name": &p.name}));
                     }
                 }
             }
@@ -127,7 +123,7 @@ pub fn staleness(conn: &Connection, root: Option<&Path>) -> Value {
     let mut unexported = Vec::new();
     for p in &current {
         if !manifest_ids.contains(&p.id) {
-            unexported.push(json!({"id": p.id, "name": p.name.clone()}));
+            unexported.push(json!({"id": p.id, "name": &p.name}));
         }
     }
 

@@ -22,7 +22,8 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::gates::{claimed_territory, gates_pass, jaccard, JACCARD_IDENTITY};
+use super::confirm::{confirmed_schemas, Confirmed};
+use super::gates::{claimed_territory_in, gates_pass, jaccard, JACCARD_IDENTITY};
 use super::propose::{
     is_timestamp_newer, normalize_note_kind, parse_note_key, sanitize_kebab, suggest_schema_name,
     ProposalStatus, MIN_EVIDENCE,
@@ -434,6 +435,7 @@ type CoverageSets = (BTreeSet<usize>, BTreeSet<Vec<String>>, BTreeSet<String>);
 fn load_coverage(
     conn: &Connection,
     key_to_idx: &HashMap<(&'static str, i64), usize>,
+    confirmed: &[Confirmed],
 ) -> Result<CoverageSets> {
     let mut covered_notes = BTreeSet::new();
     let mut handled_tag_parts = BTreeSet::new();
@@ -463,20 +465,14 @@ fn load_coverage(
         }
     }
 
-    // 2. Active schemas: member_of knowledge notes.
-    {
-        let mut stmt = conn.prepare(
-            "SELECT l.source_item_type, l.source_item_id \
-             FROM schemas s \
-             JOIN context_links l ON l.relationship_type = 'member_of' \
-              AND l.target_item_type = 'schema' AND l.target_item_id = s.id \
-             WHERE s.status = 'active'",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            let (raw_type, raw_id) = row?;
+    // 2. Active schemas: member_of knowledge notes from preloaded `confirmed`.
+    for s in confirmed {
+        for m in &s.knowledge_members {
+            let Some((raw_type, raw_id)) = m.split_once(':') else {
+                continue;
+            };
             if let (Ok(canon_kind), Ok(id)) =
-                (normalize_note_kind(&raw_type), raw_id.trim().parse::<i64>())
+                (normalize_note_kind(raw_type), raw_id.trim().parse::<i64>())
             {
                 if let Some(idx) = key_to_idx.get(&(canon_kind, id)).copied() {
                     covered_notes.insert(idx);
@@ -577,13 +573,13 @@ fn load_recurrence_history(conn: &Connection) -> Result<(Vec<PriorNotice>, Vec<P
 }
 
 /// True if every element of ascending-sorted `sub` appears in ascending-sorted `sup`.
-fn is_subset(sub: &[&str], sup: &[&str]) -> bool {
+fn is_subset<A: AsRef<str>, B: AsRef<str>>(sub: &[A], sup: &[B]) -> bool {
     if sub.is_empty() || sub.len() > sup.len() {
         return false;
     }
     let (mut i, mut j) = (0usize, 0usize);
     while i < sub.len() && j < sup.len() {
-        match sub[i].cmp(sup[j]) {
+        match sub[i].as_ref().cmp(sup[j].as_ref()) {
             Ordering::Less => return false,
             Ordering::Greater => j += 1,
             Ordering::Equal => {
@@ -598,15 +594,14 @@ fn is_subset(sub: &[&str], sup: &[&str]) -> bool {
 fn is_held_back(
     notice_key: &str,
     uncovered_indices: &[usize],
-    uncovered_strs: &[&str],
+    uncovered_keys: &[String],
     notes: &[ActiveNote],
     notices: &[PriorNotice],
     rejected: &[PriorRejected],
 ) -> bool {
     for n in notices {
-        let prior_strs: Vec<&str> = n.keys.iter().map(String::as_str).collect();
-        let overlaps = jaccard(uncovered_strs, &prior_strs) >= JACCARD_IDENTITY
-            || is_subset(uncovered_strs, &prior_strs)
+        let overlaps = jaccard(uncovered_keys, &n.keys) >= JACCARD_IDENTITY
+            || is_subset(uncovered_keys, &n.keys)
             || n.source_key == notice_key;
         if overlaps {
             let has_newer = uncovered_indices
@@ -619,9 +614,8 @@ fn is_held_back(
     }
 
     for r in rejected {
-        let prior_strs: Vec<&str> = r.keys.iter().map(String::as_str).collect();
-        let overlaps = jaccard(uncovered_strs, &prior_strs) >= JACCARD_IDENTITY
-            || is_subset(uncovered_strs, &prior_strs);
+        let overlaps = jaccard(uncovered_keys, &r.keys) >= JACCARD_IDENTITY
+            || is_subset(uncovered_keys, &r.keys);
         if overlaps {
             let has_newer = match r.decided_at.as_deref() {
                 Some(dec_ts) => uncovered_indices
@@ -734,8 +728,9 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
         return Ok(Vec::new());
     }
 
+    let confirmed = confirmed_schemas(conn)?;
     let (covered_notes, handled_tag_parts, proposed_notice_keys) =
-        load_coverage(conn, &key_to_idx)?;
+        load_coverage(conn, &key_to_idx, &confirmed)?;
     let (notices, rejected) = load_recurrence_history(conn)?;
 
     let mut ignored_tag_parts: BTreeSet<Vec<String>> = BTreeSet::new();
@@ -814,7 +809,7 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
             let notice_key = format!("candidate:{cluster_sig}");
 
             if let Some(rc) = try_qualify_prompt(
-                conn,
+                &confirmed,
                 key,
                 notice_key,
                 PromptSourceKind::Candidate,
@@ -824,7 +819,7 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
                 &notes,
                 &notices,
                 &rejected,
-            )? {
+            ) {
                 candidates.push(rc);
             }
         }
@@ -941,7 +936,7 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
                         let sub_key = format!("thread:{sub_tag}");
                         let sub_notice_key = sub_key.clone();
                         if let Some(rc) = try_qualify_prompt(
-                            conn,
+                            &confirmed,
                             sub_key,
                             sub_notice_key,
                             PromptSourceKind::Thread,
@@ -951,13 +946,9 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
                             &notes,
                             &notices,
                             &rejected,
-                        )? {
-                            let rc_strs: Vec<&str> =
-                                rc.uncovered_keys.iter().map(String::as_str).collect();
+                        ) {
                             let overlaps_sibling = kept_subs.iter().any(|k| {
-                                let k_strs: Vec<&str> =
-                                    k.uncovered_keys.iter().map(String::as_str).collect();
-                                jaccard(&rc_strs, &k_strs) >= JACCARD_IDENTITY
+                                jaccard(&rc.uncovered_keys, &k.uncovered_keys) >= JACCARD_IDENTITY
                             });
                             if !overlaps_sibling {
                                 kept_subs.push(rc);
@@ -983,7 +974,7 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
 
                 let notice_key = key.clone();
                 if let Some(rc) = try_qualify_prompt(
-                    conn,
+                    &confirmed,
                     key,
                     notice_key,
                     PromptSourceKind::Thread,
@@ -993,7 +984,7 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
                     &notes,
                     &notices,
                     &rejected,
-                )? {
+                ) {
                     candidates.push(rc);
                 }
             }
@@ -1014,11 +1005,8 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
     // Inter-prompt Jaccard >= 0.7 deduplication and top-K truncation.
     let mut accepted: Vec<RankedCandidate> = Vec::with_capacity(limit.min(candidates.len()));
     for cand in candidates {
-        let cand_strs: Vec<&str> = cand.uncovered_keys.iter().map(String::as_str).collect();
         let overlaps_higher = accepted.iter().any(|existing| {
-            let existing_strs: Vec<&str> =
-                existing.uncovered_keys.iter().map(String::as_str).collect();
-            jaccard(&cand_strs, &existing_strs) >= JACCARD_IDENTITY
+            jaccard(&cand.uncovered_keys, &existing.uncovered_keys) >= JACCARD_IDENTITY
         });
         if overlaps_higher {
             continue;
@@ -1095,7 +1083,7 @@ pub fn collect_prompts(conn: &Connection, lens: &Lens, limit: usize) -> Result<V
 
 #[allow(clippy::too_many_arguments)]
 fn try_qualify_prompt(
-    conn: &Connection,
+    confirmed: &[Confirmed],
     key: String,
     notice_key: String,
     source_kind: PromptSourceKind,
@@ -1105,38 +1093,37 @@ fn try_qualify_prompt(
     notes: &[ActiveNote],
     notices: &[PriorNotice],
     rejected: &[PriorRejected],
-) -> Result<Option<RankedCandidate>> {
+) -> Option<RankedCandidate> {
     if uncovered_indices.len() < MIN_EVIDENCE {
-        return Ok(None);
+        return None;
     }
 
     let spread = compute_spread(&uncovered_indices, notes);
     if spread.files < 2 && spread.days < 2 {
-        return Ok(None);
+        return None;
     }
 
     let uncovered_keys: Vec<String> = uncovered_indices
         .iter()
         .map(|&idx| notes[idx].key.clone())
         .collect();
-    let uncovered_strs: Vec<&str> = uncovered_keys.iter().map(String::as_str).collect();
 
-    if claimed_territory(conn, &uncovered_keys)?.is_some() {
-        return Ok(None);
+    if claimed_territory_in(confirmed, &uncovered_keys).is_some() {
+        return None;
     }
 
     if is_held_back(
         &notice_key,
         &uncovered_indices,
-        &uncovered_strs,
+        &uncovered_keys,
         notes,
         notices,
         rejected,
     ) {
-        return Ok(None);
+        return None;
     }
 
-    Ok(Some(RankedCandidate {
+    Some(RankedCandidate {
         key,
         notice_key,
         source_kind,
@@ -1145,7 +1132,7 @@ fn try_qualify_prompt(
         uncovered_indices,
         uncovered_keys,
         spread,
-    }))
+    })
 }
 
 /// Shared notice upsert: unions `new_keys` with any existing `evidence_json`

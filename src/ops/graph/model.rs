@@ -6,33 +6,282 @@
 //! and the raw **directed** edge list (PageRank). Symmetric relationships
 //! (per `rel::is_symmetric`) contribute both directions to PageRank.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::collections::VecDeque;
 
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
+use crate::models::{FxHashMap, FxHashSet};
+
 use super::rel;
 
-pub type NodeKey = (String, String); // (kind, id)
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NodeKind {
+    Code,
+    CustomData,
+    Decision,
+    Pr,
+    ProgressEntry,
+    Schema,
+    SystemPattern,
+    Other(Box<str>),
+}
+
+impl NodeKind {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Code => "code",
+            Self::CustomData => "custom_data",
+            Self::Decision => "decision",
+            Self::Pr => "pr",
+            Self::ProgressEntry => "progress_entry",
+            Self::Schema => "schema",
+            Self::SystemPattern => "system_pattern",
+            Self::Other(s) => s,
+        }
+    }
+
+    /// Fold CLI short/hyphenated aliases onto canonical node kinds while
+    /// preserving any unknown kind verbatim.
+    #[inline]
+    pub fn from_alias(raw: &str) -> Self {
+        match raw {
+            "pattern" | "system-pattern" | "system_pattern" => Self::SystemPattern,
+            "progress" | "progress-entry" | "progress_entry" => Self::ProgressEntry,
+            "custom" | "custom-data" | "custom_data" => Self::CustomData,
+            other => Self::from(other),
+        }
+    }
+}
+
+impl From<&str> for NodeKind {
+    #[inline]
+    fn from(raw: &str) -> Self {
+        match raw {
+            "code" => Self::Code,
+            "custom_data" => Self::CustomData,
+            "decision" => Self::Decision,
+            "pr" => Self::Pr,
+            "progress_entry" => Self::ProgressEntry,
+            "schema" => Self::Schema,
+            "system_pattern" => Self::SystemPattern,
+            other => Self::Other(other.into()),
+        }
+    }
+}
+
+impl Ord for NodeKind {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl PartialOrd for NodeKind {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[inline]
+fn fmt_i64_bytes(n: i64, buf: &mut [u8; 20]) -> &[u8] {
+    if n == 0 {
+        buf[19] = b'0';
+        return &buf[19..20];
+    }
+    let neg = n < 0;
+    let mut mag: u64 = n.unsigned_abs();
+    let mut pos = 20;
+    while mag > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (mag % 10) as u8;
+        mag /= 10;
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    &buf[pos..20]
+}
+
+#[inline]
+fn parse_canonical_i64(s: &str) -> Option<i64> {
+    match s.as_bytes() {
+        b"0" => Some(0),
+        [b'1'..=b'9', ..] => s.parse::<i64>().ok(),
+        [b'-', b'1'..=b'9', ..] => s.parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NodeId {
+    Int(i64),
+    Str(Box<str>),
+}
+
+impl NodeId {
+    #[inline]
+    pub const fn as_int(&self) -> Option<i64> {
+        match self {
+            Self::Int(n) => Some(*n),
+            Self::Str(_) => None,
+        }
+    }
+
+    #[inline]
+    pub fn as_bytes<'a>(&'a self, buf: &'a mut [u8; 20]) -> &'a [u8] {
+        match self {
+            Self::Int(n) => fmt_i64_bytes(*n, buf),
+            Self::Str(s) => s.as_bytes(),
+        }
+    }
+
+    #[inline]
+    pub fn as_str<'a>(&'a self, buf: &'a mut [u8; 20]) -> &'a str {
+        match self {
+            Self::Int(n) => {
+                let bytes = fmt_i64_bytes(*n, buf);
+                std::str::from_utf8(bytes).expect("ASCII decimal digits")
+            }
+            Self::Str(s) => s,
+        }
+    }
+}
+
+impl From<i64> for NodeId {
+    #[inline]
+    fn from(id: i64) -> Self {
+        Self::Int(id)
+    }
+}
+
+impl From<&str> for NodeId {
+    #[inline]
+    fn from(raw: &str) -> Self {
+        match parse_canonical_i64(raw) {
+            Some(n) => Self::Int(n),
+            None => Self::Str(raw.into()),
+        }
+    }
+}
+
+impl Ord for NodeId {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        let mut b1 = [0u8; 20];
+        let mut b2 = [0u8; 20];
+        self.as_bytes(&mut b1).cmp(other.as_bytes(&mut b2))
+    }
+}
+
+impl PartialOrd for NodeId {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NodeKey {
+    pub kind: NodeKind,
+    pub id: NodeId,
+}
+
+impl NodeKey {
+    #[inline]
+    pub const fn new_int(kind: NodeKind, id: i64) -> Self {
+        Self {
+            kind,
+            id: NodeId::Int(id),
+        }
+    }
+
+    #[inline]
+    pub fn from_strs(kind: &str, id: &str) -> Self {
+        Self {
+            kind: NodeKind::from(kind),
+            id: NodeId::from(id),
+        }
+    }
+
+    #[inline]
+    pub fn kind_str(&self) -> &str {
+        self.kind.as_str()
+    }
+
+    #[inline]
+    pub fn id_str<'a>(&'a self, buf: &'a mut [u8; 20]) -> &'a str {
+        self.id.as_str(buf)
+    }
+}
+
+impl Ord for NodeKey {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.kind
+            .cmp(&other.kind)
+            .then_with(|| self.id.cmp(&other.id))
+    }
+}
+
+impl PartialOrd for NodeKey {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[inline]
+pub fn intern_rel(raw: &str) -> Cow<'static, str> {
+    if let Some(spec) = rel::lookup(raw) {
+        return Cow::Borrowed(spec.canonical);
+    }
+    if let Some(inv) = rel::lookup_inverse(raw) {
+        return Cow::Borrowed(inv);
+    }
+    Cow::Owned(raw.to_owned())
+}
+
+#[inline]
+pub fn intern_origin(raw: &str) -> Cow<'static, str> {
+    match raw {
+        "manual" => Cow::Borrowed("manual"),
+        "derived" => Cow::Borrowed("derived"),
+        "user" => Cow::Borrowed("user"),
+        "derived_inverse" => Cow::Borrowed("derived_inverse"),
+        "inverse" => Cow::Borrowed("inverse"),
+        "anchor" => Cow::Borrowed("anchor"),
+        "co_anchor" => Cow::Borrowed("co_anchor"),
+        "co_change" => Cow::Borrowed("co_change"),
+        "cochange" => Cow::Borrowed("cochange"),
+        "ast_import" => Cow::Borrowed("ast_import"),
+        other => Cow::Owned(other.to_owned()),
+    }
+}
 
 pub struct Edge {
     pub src: usize,
     pub tgt: usize,
-    pub rel: String,
     pub weight: f64,
+    pub rel: Cow<'static, str>,
+    pub origin: Cow<'static, str>,
     pub symmetric: bool,
-    pub origin: String,
 }
 
 pub struct Graph {
     pub nodes: Vec<NodeKey>,
-    index: HashMap<NodeKey, usize>,
+    index: FxHashMap<NodeKey, usize>,
     pub edges: Vec<Edge>,
-    undirected: Vec<Vec<(usize, f64, String)>>, // (neighbor, weight, rel)
+    undirected: Vec<Vec<(usize, f64, Cow<'static, str>)>>, // (neighbor, weight, rel)
 }
 
-fn intern(nodes: &mut Vec<NodeKey>, index: &mut HashMap<NodeKey, usize>, key: NodeKey) -> usize {
+fn intern(nodes: &mut Vec<NodeKey>, index: &mut FxHashMap<NodeKey, usize>, key: NodeKey) -> usize {
     if let Some(&i) = index.get(&key) {
         return i;
     }
@@ -43,25 +292,33 @@ fn intern(nodes: &mut Vec<NodeKey>, index: &mut HashMap<NodeKey, usize>, key: No
 }
 
 pub fn fmt_node(key: &NodeKey) -> String {
-    format!("{}:{}", key.0, key.1)
+    let mut buf = [0u8; 20];
+    let kind = key.kind_str();
+    let id = key.id_str(&mut buf);
+    let mut out = String::with_capacity(kind.len() + 1 + id.len());
+    out.push_str(kind);
+    out.push(':');
+    out.push_str(id);
+    out
 }
 
 pub fn load(conn: &Connection) -> Result<Graph> {
     let mut nodes: Vec<NodeKey> = Vec::new();
-    let mut index: HashMap<NodeKey, usize> = HashMap::new();
+    let mut index: FxHashMap<NodeKey, usize> = FxHashMap::default();
 
-    // Node universe: every knowledge item + code node.
+    // Node universe: every knowledge item + schema + code node.
     for (table, kind) in [
-        ("decisions", "decision"),
-        ("system_patterns", "system_pattern"),
-        ("progress_entries", "progress_entry"),
-        ("custom_data", "custom_data"),
-        ("code_nodes", "code"),
+        ("decisions", NodeKind::Decision),
+        ("system_patterns", NodeKind::SystemPattern),
+        ("progress_entries", NodeKind::ProgressEntry),
+        ("custom_data", NodeKind::CustomData),
+        ("code_nodes", NodeKind::Code),
+        ("schemas", NodeKind::Schema),
     ] {
         let mut stmt = conn.prepare(&format!("SELECT id FROM {}", table))?;
         let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
         for r in rows {
-            intern(&mut nodes, &mut index, (kind.to_string(), r?.to_string()));
+            intern(&mut nodes, &mut index, NodeKey::new_int(kind.clone(), r?));
         }
     }
 
@@ -74,27 +331,33 @@ pub fn load(conn: &Connection) -> Result<Graph> {
              relationship_type, weight, origin FROM context_links ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
+            let st = row.get_ref(0)?.as_str()?;
+            let si = row.get_ref(1)?.as_str()?;
+            let tt = row.get_ref(2)?.as_str()?;
+            let ti = row.get_ref(3)?.as_str()?;
+            let rel_raw = row.get_ref(4)?.as_str()?;
+            let weight = row.get::<_, f64>(5)?;
+            let origin_raw = row.get_ref(6)?.as_str()?;
             Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, f64>(5)?,
-                row.get::<_, String>(6)?,
+                NodeKey::from_strs(st, si),
+                NodeKey::from_strs(tt, ti),
+                intern_rel(rel_raw),
+                weight,
+                intern_origin(origin_raw),
             ))
         })?;
         for r in rows {
-            let (st, si, tt, ti, relationship, weight, origin) = r?;
-            let src = intern(&mut nodes, &mut index, (st, si));
-            let tgt = intern(&mut nodes, &mut index, (tt, ti));
+            let (src_key, tgt_key, relationship, weight, origin) = r?;
+            let src = intern(&mut nodes, &mut index, src_key);
+            let tgt = intern(&mut nodes, &mut index, tgt_key);
+            let symmetric = rel::is_symmetric(&relationship);
             edges.push(Edge {
                 src,
                 tgt,
-                symmetric: rel::is_symmetric(&relationship),
-                rel: relationship,
                 weight,
+                rel: relationship,
                 origin,
+                symmetric,
             });
         }
     }
@@ -159,19 +422,22 @@ impl Graph {
             .collect();
         let damping = 0.85;
         let mut rank = vec![1.0 / n as f64; n];
+        let mut next = vec![0.0_f64; n];
         for _ in 0..100 {
             let dangling: f64 = (0..n).filter(|&i| out_sum[i] == 0.0).map(|i| rank[i]).sum();
-            let mut next = vec![(1.0 - damping) / n as f64 + damping * dangling / n as f64; n];
+            let base_mass = (1.0 - damping) / n as f64 + damping * dangling / n as f64;
+            next.fill(base_mass);
             for (i, outs) in out.iter().enumerate() {
                 if out_sum[i] == 0.0 {
                     continue;
                 }
+                let contrib = damping * rank[i] / out_sum[i];
                 for &(j, w) in outs {
-                    next[j] += damping * rank[i] * w / out_sum[i];
+                    next[j] += contrib * w;
                 }
             }
             let delta: f64 = rank.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
-            rank = next;
+            std::mem::swap(&mut rank, &mut next);
             if delta < 1e-6 {
                 break;
             }
@@ -199,7 +465,7 @@ impl Graph {
         let &s = self.index.get(from)?;
         let &t = self.index.get(to)?;
         let n = self.nodes.len();
-        let mut prev: Vec<Option<(usize, String)>> = vec![None; n];
+        let mut prev: Vec<Option<(usize, Cow<'static, str>)>> = vec![None; n];
         let mut visited = vec![false; n];
         visited[s] = true;
         let mut queue = VecDeque::from([s]);
@@ -222,8 +488,8 @@ impl Graph {
         let mut tail = Vec::new();
         let mut cur = t;
         while cur != s {
-            let (p, rel) = prev[cur].clone().unwrap();
-            tail.push((self.nodes[cur].clone(), Some(rel)));
+            let (p, rel) = prev[cur].take().unwrap();
+            tail.push((self.nodes[cur].clone(), Some(rel.into_owned())));
             cur = p;
         }
         tail.reverse();
@@ -248,7 +514,7 @@ impl Graph {
             }
             for (v, _, r) in &self.undirected[u] {
                 if let Some(filter) = rel {
-                    if r != filter {
+                    if r.as_ref() != filter {
                         continue;
                     }
                 }
@@ -272,7 +538,7 @@ impl Graph {
         let n = self.nodes.len();
         let mut out_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
         for e in &self.edges {
-            if e.rel == rel {
+            if e.rel.as_ref() == rel {
                 out_adj[e.src].push(e.tgt);
             }
         }
@@ -309,7 +575,7 @@ impl Graph {
         let n = self.nodes.len();
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
         for e in &self.edges {
-            if e.rel == rel {
+            if e.rel.as_ref() == rel {
                 if reverse {
                     adj[e.tgt].push(e.src);
                 } else {
@@ -342,13 +608,13 @@ impl Graph {
         let n = self.nodes.len();
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
         for e in &self.edges {
-            if rels.contains(&e.rel.as_str()) {
+            if rels.contains(&e.rel.as_ref()) {
                 adj[e.src].push(e.tgt);
             }
         }
         let mut color = vec![0u8; n]; // 0 = unvisited, 1 = on stack, 2 = done
         let mut stack: Vec<usize> = Vec::new();
-        let mut seen: HashSet<Vec<usize>> = HashSet::new();
+        let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
         let mut found: Vec<Vec<usize>> = Vec::new();
         for s in 0..n {
             if color[s] == 0 {
@@ -381,7 +647,7 @@ impl Graph {
         if n < 2 {
             return 0.0;
         }
-        let mut pairs: HashSet<(usize, usize)> = HashSet::new();
+        let mut pairs: FxHashSet<(usize, usize)> = FxHashSet::default();
         for e in &self.edges {
             if e.src != e.tgt {
                 pairs.insert((e.src.min(e.tgt), e.src.max(e.tgt)));
@@ -399,7 +665,7 @@ fn cycle_dfs(
     adj: &[Vec<usize>],
     color: &mut [u8],
     stack: &mut Vec<usize>,
-    seen: &mut HashSet<Vec<usize>>,
+    seen: &mut FxHashSet<Vec<usize>>,
     found: &mut Vec<Vec<usize>>,
 ) {
     color[u] = 1;
@@ -456,7 +722,7 @@ pub fn degree_stats(deg: &[f64]) -> Value {
         return json!({"min": 0.0, "max": 0.0, "mean": 0.0, "median": 0.0});
     }
     let mut sorted = deg.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let len = sorted.len();
     let mean = sorted.iter().sum::<f64>() / len as f64;
     let median = if len % 2 == 1 {
@@ -477,11 +743,7 @@ pub fn summary(conn: &Connection) -> Result<Value> {
     let g = load(conn)?;
     let ranks = g.pagerank();
     let mut order: Vec<usize> = (0..g.nodes.len()).collect();
-    order.sort_by(|a, b| {
-        ranks[*b]
-            .partial_cmp(&ranks[*a])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    order.sort_by(|a, b| ranks[*b].partial_cmp(&ranks[*a]).unwrap_or(Ordering::Equal));
     let top_central: Vec<Value> = order
         .iter()
         .take(3)
@@ -500,31 +762,34 @@ pub fn summary(conn: &Connection) -> Result<Value> {
 mod tests {
     use super::*;
 
+    fn dkey(id: i64) -> NodeKey {
+        NodeKey::new_int(NodeKind::Decision, id)
+    }
+
     /// Hand-build a graph over decision nodes `n` with directed edges
     /// `(src, tgt, rel)`.
     fn chain_graph(n: usize, edges: &[(usize, usize, &str)]) -> Graph {
-        let nodes: Vec<NodeKey> = (1..=n)
-            .map(|i| ("decision".to_string(), i.to_string()))
-            .collect();
-        let index: HashMap<NodeKey, usize> = nodes
+        let nodes: Vec<NodeKey> = (1..=n).map(|i| dkey(i as i64)).collect();
+        let index: FxHashMap<NodeKey, usize> = nodes
             .iter()
             .enumerate()
             .map(|(i, k)| (k.clone(), i))
             .collect();
         let mut undirected = vec![Vec::new(); n];
         let mut es = Vec::new();
-        for &(s, t, rel) in edges {
-            undirected[s].push((t, 1.0, rel.to_string()));
+        for &(s, t, rel_name) in edges {
+            let rel = intern_rel(rel_name);
+            undirected[s].push((t, 1.0, rel.clone()));
             if s != t {
-                undirected[t].push((s, 1.0, rel.to_string()));
+                undirected[t].push((s, 1.0, rel.clone()));
             }
             es.push(Edge {
                 src: s,
                 tgt: t,
-                rel: rel.to_string(),
                 weight: 1.0,
+                rel,
+                origin: intern_origin("manual"),
                 symmetric: false,
-                origin: "manual".to_string(),
             });
         }
         Graph {
@@ -536,25 +801,106 @@ mod tests {
     }
 
     #[test]
+    fn node_key_sort_matches_string_pair_lexicographical_ordering() {
+        let kinds = [
+            "code",
+            "commit",
+            "custom_data",
+            "decision",
+            "pr",
+            "progress_entry",
+            "schema",
+            "system_pattern",
+            "zzz_custom",
+        ];
+        let ids = [
+            "0",
+            "00",
+            "01",
+            "1",
+            "2",
+            "10",
+            "20",
+            "100",
+            "-0",
+            "-1",
+            "-2",
+            "-10",
+            "-100",
+            "+5",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "99999999999999999999999999",
+            "https://github.com/org/repo/pull/1",
+            "https://github.com/org/repo/pull/10",
+            "https://github.com/org/repo/pull/2",
+        ];
+
+        let mut string_pairs: Vec<(String, String)> = Vec::new();
+        let mut node_keys: Vec<NodeKey> = Vec::new();
+        for &k in &kinds {
+            for &id in &ids {
+                string_pairs.push((k.to_string(), id.to_string()));
+                node_keys.push(NodeKey::from_strs(k, id));
+            }
+        }
+        // Also verify direct integer construction equals string construction and sorts identically.
+        for &n in &[0_i64, 1, 2, 10, 20, 100, -1, -2, -10, i64::MIN, i64::MAX] {
+            assert_eq!(
+                NodeKey::new_int(NodeKind::Decision, n),
+                NodeKey::from_strs("decision", &n.to_string())
+            );
+        }
+
+        string_pairs.sort();
+        node_keys.sort();
+
+        let formatted_node_keys: Vec<(String, String)> = node_keys
+            .iter()
+            .map(|k| {
+                let mut buf = [0u8; 20];
+                (k.kind_str().to_string(), k.id_str(&mut buf).to_string())
+            })
+            .collect();
+        assert_eq!(formatted_node_keys, string_pairs);
+    }
+
+    #[test]
+    fn intern_rel_and_origin_borrow_known_vocabulary() {
+        assert!(matches!(
+            intern_rel("depends_on"),
+            Cow::Borrowed("depends_on")
+        ));
+        assert!(matches!(
+            intern_rel("superseded_by"),
+            Cow::Borrowed("superseded_by")
+        ));
+        assert!(matches!(intern_rel("custom_rel"), Cow::Owned(_)));
+
+        for known in [
+            "manual",
+            "derived",
+            "user",
+            "derived_inverse",
+            "co_anchor",
+            "co_change",
+            "ast_import",
+        ] {
+            assert!(matches!(intern_origin(known), Cow::Borrowed(_)));
+        }
+        assert!(matches!(intern_origin("external_sync"), Cow::Owned(_)));
+    }
+
+    #[test]
     fn transitive_reachable_follows_direction_with_depth() {
         // 1 -supersedes-> 2 -supersedes-> 3
         let g = chain_graph(3, &[(0, 1, "supersedes"), (1, 2, "supersedes")]);
-        let r = g.transitive_reachable(&("decision".into(), "1".into()), "supersedes");
-        assert_eq!(
-            r,
-            vec![
-                (("decision".to_string(), "2".to_string()), 1),
-                (("decision".to_string(), "3".to_string()), 2),
-            ]
-        );
+        let r = g.transitive_reachable(&dkey(1), "supersedes");
+        assert_eq!(r, vec![(dkey(2), 1), (dkey(3), 2)]);
         // Against direction: nothing reachable.
-        assert!(g
-            .transitive_reachable(&("decision".into(), "3".into()), "supersedes")
-            .is_empty());
+        assert!(g.transitive_reachable(&dkey(3), "supersedes").is_empty());
         // Other rels are ignored.
-        assert!(g
-            .transitive_reachable(&("decision".into(), "1".into()), "depends_on")
-            .is_empty());
+        assert!(g.transitive_reachable(&dkey(1), "depends_on").is_empty());
     }
 
     #[test]
@@ -567,7 +913,7 @@ mod tests {
                 (2, 0, "depends_on"),
             ],
         );
-        let mut r = g.transitive_reachable(&("decision".into(), "1".into()), "depends_on");
+        let mut r = g.transitive_reachable(&dkey(1), "depends_on");
         r.sort();
         assert_eq!(r.len(), 2); // nodes 2 and 3, each once
     }
