@@ -1,5 +1,6 @@
 ---
 import DocsLayout from "../../layouts/DocsLayout.astro";
+import InstallSnippet from "../../components/InstallSnippet.astro";
 ---
 
 <DocsLayout
@@ -13,19 +14,8 @@ import DocsLayout from "../../layouts/DocsLayout.astro";
   </p>
 
   <h2>Step 1 — Install the CLI</h2>
-  <p>Choose the installation method that fits your operating system:</p>
-
-  <h3>Via Installer Script (macOS & Linux)</h3>
-  <pre><code>curl -fsSL https://engrams.sh/install | bash</code></pre>
-
-  <h3>Via Homebrew (macOS)</h3>
-  <p>Install the CLI using Homebrew by tapping the official repository:</p>
-  <pre><code>brew install stevebrownlee/engrams/engrams</code></pre>
-
-  <h3>From Source (Rust Toolchain Required)</h3>
-  <p>If you have Rust installed, you can compile and install directly from source:</p>
-  <pre><code>cargo install --git https://github.com/stevebrownlee/engrams-cli.git</code></pre>
-
+  <p>Pick any of the three verified install methods for macOS or Linux:</p>
+  <InstallSnippet compact={true} />
   <h2>Step 2 — Initialize your project</h2>
   <p>
     Navigate to your project root directory and run:
@@ -42,17 +32,19 @@ import DocsLayout from "../../layouts/DocsLayout.astro";
     it was about to take. That compounding is the product.
   </div>
 
-  <h2>Step 3 — Configure your AI Tool</h2>
+  <h2>Step 3 — Teach your AI Coding Tool</h2>
   <p>
-    To allow your AI assistant to read from and write to Engrams, you must add instructions to its system prompt.
-    See the detailed <a href="/docs/reference/ai-tool-setup">AI Tool Setup guide</a> to set up Cursor, Zoo Code, Antigravity, Zed, or Claude Code.
+    Print the built-in agent instructions directly into your repository's agent rules file (such as <code>AGENTS.md</code> or <code>CLAUDE.md</code>):
+  </p>
+  <pre><code>engrams instructions &gt;&gt; AGENTS.md</code></pre>
+  <p>
+    For Cursor, Zed, omp, or Claude Code locations, see <a href="/docs/reference/ai-tool-setup">AI Tool Setup</a>.
   </p>
 
-  <h2>Verify the installation</h2>
-  <p>Run a test command in your terminal to verify Engrams is working:</p>
-  <pre><code>engrams product-context get</code></pre>
-  <p>It should output a default empty JSON or database path indicating it was resolved correctly.</p>
-
+  <h2>Step 4 — Verify the installation</h2>
+  <p>Run the session briefing command to confirm your workspace database is live:</p>
+  <pre><code>engrams prime</code></pre>
+  <p>You will receive a structured JSON briefing of your initialized workspace.</p>
   <div class="callout tip">
     <strong>Where is the database stored?</strong>
     By default, <code>engrams</code> looks for the closest workspace root (indicated by <code>.git</code>, <code>Cargo.toml</code>, or <code>package.json</code>) and stores the database at <code>&lt;workspace&gt;/engrams/context.db</code>.
@@ -61,6 +53,7 @@ import DocsLayout from "../../layouts/DocsLayout.astro";
 
   <hr />
   <p>Next: <a href="/docs/quick-start">Quick Start →</a></p>
+</DocsLayout>
 
 <style>
   .lead {

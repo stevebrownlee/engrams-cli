@@ -1,7 +1,7 @@
 ---
 identifier: active_context
 title: Active Context
-created: 2026-11-10T20:48:50Z
+created: 2026-11-13T00:40:43Z
 ---
 # Active Context
 
@@ -22,9 +22,9 @@ created: 2026-11-10T20:48:50Z
       78,
       79
     ],
-    "focus": "Released v0.17.0 — Scale Hardening, Worktree Canonicalization & Live Advisor Visibility",
+    "focus": "Completed marketing, Knowledge Atlas, visualization, and onboarding overhaul (decision:106, progress:105) — 24 Astro pages green, 3/3 zero-leak tests green",
     "key_context": "Docs v0.9.0 shipped: three-pillar IA, 3D viz (three.js/3d-force-graph/GSAP), real graph data. 22 pages build green. Decisions #46-49.",
-    "last_updated": "2026-08-05",
+    "last_updated": "2026-11-12",
     "next": [
       "apply or waive AGENTS.md schema-row cutover surfaced at Gate 5",
       "run /spec-implement 0008 (schema prompts at session close)"
@@ -82,9 +82,10 @@ created: 2026-11-10T20:48:50Z
     "pending": "open PR from Gate 5 description; then session close --pr",
     "schema_runtime": "shipped in v0.15.0",
     "last_completed_spec": "0008-schema-prompts-at-session-close",
-    "schema_version": 17
+    "schema_version": 17,
+    "latest_branch": "perf/zero-cost-audit"
   },
-  "version": 55,
-  "updated_at": "2026-11-10T20:48:50Z"
+  "version": 57,
+  "updated_at": "2026-11-13T00:40:43Z"
 }
 ```

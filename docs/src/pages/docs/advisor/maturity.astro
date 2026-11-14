@@ -5,9 +5,8 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 <DocsLayout title="How Memory Matures" description="The densification story: from 23 nodes and 1 link on day 1 to a 71-node reasoning web in 26 days — and why graph density is what turns retrieval into advice.">
   <h1>How Memory Matures</h1>
   <p class="lead">
-    Engrams does not ship smart — it <em>becomes</em> smart, on your project, at the speed you
-    log to it. The data below is not illustrative. It is this repository's own knowledge graph,
-    measured at three points over its first 26 days of real feature work.
+    Engrams does not ship smart — it <em>becomes</em> smart, on your project, at the speed you log to it.
+    The data below is this repository's own knowledge graph measured across five real milestones—showing how daily decision logging evolves from simple contract lookup into active playbook guidance.
   </p>
 
   <div class="grid grid-4 stat-row reveal-stagger">
@@ -16,16 +15,16 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
       <div class="stat-label">Day 1 · nodes/links</div>
     </div>
     <div class="card stat">
-      <div class="stat-num">43<span class="stat-sub">/11</span></div>
-      <div class="stat-label">Week 1 · nodes/links</div>
-    </div>
-    <div class="card stat">
       <div class="stat-num">71<span class="stat-sub">/29</span></div>
-      <div class="stat-label">Month 1 · nodes/links</div>
+      <div class="stat-label">Day 26 (v0.9) · nodes/links</div>
     </div>
     <div class="card stat">
       <div class="stat-num">142<span class="stat-sub">/62</span></div>
-      <div class="stat-label">v0.12.0 · nodes/links</div>
+      <div class="stat-label">v0.12 · nodes/links</div>
+    </div>
+    <div class="card stat">
+      <div class="stat-num">318<span class="stat-sub">/808</span></div>
+      <div class="stat-label">v0.17 · nodes/edges</div>
     </div>
   </div>
 
@@ -59,9 +58,16 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
         </tr>
         <tr>
           <td><strong>v0.12.0</strong></td>
-          <td>142 nodes, 62 links, 1,273 edges</td>
+          <td>142 nodes, 62 manual links</td>
           <td>
-            <strong>Self-Sufficient Architecture Graph.</strong> Zero-file-read strategy formation via <code>brief</code>, cross-convention FTS, Git staleness drift verification, automated PR validation gates, and measured token ROI tracking.
+            <strong>Self-Sufficient Architecture Graph.</strong> One-call feature context via <code>brief</code>, convention-aware search, Git staleness drift checks, and PR gates.
+          </td>
+        </tr>
+        <tr>
+          <td><strong>v0.17.0 (Current)</strong></td>
+          <td>318 nodes, 808 edges, 3 Schemas</td>
+          <td>
+            <strong>Active Schema Playbooks.</strong> Session-close prompts group 3+ related decisions into human-confirmed playbooks that fire in 1ms via <code>engrams advise</code>—even on brand-new files inside scoped folders.
           </td>
         </tr>
       </tbody>

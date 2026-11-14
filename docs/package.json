@@ -5,11 +5,13 @@
   "scripts": {
     "dev": "astro dev",
     "start": "astro dev",
-    "build": "astro build",
+    "build": "astro build && node --test scripts/build-viz-dataset.test.mjs",
+    "build:data": "node scripts/build-viz-dataset.mjs",
+    "test": "node --test scripts/build-viz-dataset.test.mjs",
     "preview": "astro preview",
     "astro": "astro"
   },
   "dependencies": {
-    "astro": "^4.15.0"
+    "astro": "^7.4.11"
   }
 }

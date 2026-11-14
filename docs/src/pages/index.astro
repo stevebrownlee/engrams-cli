@@ -1,7 +1,52 @@
 ---
 import "../styles/global.css";
+import HeroScope from "../components/viz/HeroScope.astro";
+import InterceptSimulator from "../components/viz/InterceptSimulator.astro";
+import PivotGuardrailRadar from "../components/viz/PivotGuardrailRadar.astro";
+import InstallSnippet from "../components/InstallSnippet.astro";
+import heroData from "../../public/data/hero-scope.json";
 
+const { meta } = heroData;
 const canonicalURL = new URL(Astro.url.pathname, Astro.site);
+
+const workflowSteps = [
+  {
+    step: 1,
+    badge: "STEP 1 · DURING NORMAL WORK",
+    title: "Log Decisions as You Build",
+    summary:
+      "You never stop to hand-write a playbook file. As your AI writes features, it logs key design choices, function contracts, and file anchors in local SQLite.",
+    outcome:
+      "Each decision takes <5ms to store locally and carries the exact source file paths it governs.",
+  },
+  {
+    step: 2,
+    badge: "STEP 2 · AT SESSION CLOSE",
+    title: "Engrams Spots Recurring Threads",
+    summary:
+      "When you wrap up a task, Engrams notices when 3+ decisions share topics across at least two files or days—and asks your AI targeted questions to synthesize them.",
+    outcome:
+      "Instead of auto-creating noisy rules, Engrams hands your AI the related notes in reading order plus a ready-to-fill proposal template.",
+  },
+  {
+    step: 3,
+    badge: "STEP 3 · HUMAN APPROVAL",
+    title: "Approve the Playbook in Plain English",
+    summary:
+      "Your AI drafts a one-sentence claim, a clear 'When X: do Y' rule, and directory triggers—then asks you to confirm, edit, or reject it in plain words.",
+    outcome:
+      "Nothing becomes an active playbook without human confirmation. Once confirmed, all 12 underlying decisions stay linked for auditability.",
+  },
+  {
+    step: 4,
+    badge: "STEP 4 · EVERY FUTURE SESSION",
+    title: "Pre-Edit Advice Fires in 1ms",
+    summary:
+      "Weeks later, a fresh AI session touches a file in that folder—even a brand-new file. Engrams delivers the playbook before a single line of code is written.",
+    outcome:
+      "0 exploratory file reads needed: ~1,980 tokens (2 playbooks + all pattern gates) replace ~18,400 tokens of hunting across 11 source files.",
+  },
+];
 ---
 
 <!doctype html>
@@ -11,11 +56,11 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="Engrams is the Schema Runtime for AI agents. It isn't a passive memory store or static markdown rules — it's an active runtime that finds, defines, and refines mental models like the human brain."
+      content="Engrams gives Claude Code, Cursor, Codex, and omp persistent local project memory—turning past architecture decisions into active playbooks delivered before your AI edits code."
     />
     <link rel="canonical" href={canonicalURL} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Engrams — The Schema Runtime for AI Agents</title>
+    <title>Engrams — Active Project Memory &amp; Playbooks for AI Coding Agents</title>
   </head>
   <body class="runtime-body">
     <!-- ── TOP BAR ── -->
@@ -26,11 +71,12 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
           <span class="name">ENGRAMS</span>
           <span class="version">v0.17.0</span>
         </a>
-        <nav class="nav">
-          <a href="#story">See It in Action</a>
-          <a href="#what">What is a Schema</a>
-          <a href="#lifecycle">How It Learns</a>
-          <a href="/docs/guide/cognitive-schemas" class="highlight">Guide</a>
+        <nav class="nav" aria-label="Primary">
+          <a href="#what">What Is a Playbook?</a>
+          <a href="#simulator">Live Simulator</a>
+          <a href="#workflow">How It Works</a>
+          <a href="#guardrails">Retiring Old Rules</a>
+          <a href="/atlas" class="highlight">Atlas ↗</a>
           <a href="/docs/getting-started">Docs</a>
           <a href="https://github.com/stevebrownlee/engrams-cli" target="_blank" rel="noopener">GitHub ↗</a>
         </nav>
@@ -38,315 +84,51 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
     </header>
 
     <main class="page-content">
-      <!-- ══ 1. THE HERO ══ -->
-      <section class="hero-section">
-        <h1 class="hero-title">
-          The Schema Runtime<br />
-          <span class="accent">for AI Coding Agents.</span>
-        </h1>
-        <p class="hero-lede">
-          Static markdown rules bloat your prompt. Flat memory stores sit passively waiting to be queried.
-          Engrams is an <strong>active runtime</strong> that continuously finds, defines, and refines
-          mental models for your codebase — just like the human brain.
-        </p>
+      <!-- ══ 1. BENEFIT-FIRST HERO + SELF-EXPLAINING 2D PLAYBOOK GRAPH ══ -->
+      <HeroScope />
 
-        <div class="hero-actions">
-          <a href="#story" class="btn-action primary">See a Real Conversation</a>
-          <a href="/docs/quick-start" class="btn-action secondary">5-Minute Quick Start</a>
-          <a href="/docs/guide/cognitive-schemas" class="btn-action secondary">Read the Schema Guide</a>
+      <!-- ══ 2. WHY PLAYBOOKS BEAT FLAT RULES + 3-LAYER PYRAMID ══ -->
+      <section id="what" class="content-section">
+        <div class="editorial-measure">
+          <span class="sec-kicker">01 · THE MENTAL MODEL</span>
+          <h2 class="section-heading">What Is a Schema (Playbook)?</h2>
+          <p class="section-description">
+            Senior engineers don't re-read the entire codebase before editing a file—they recall a{' '}
+            <strong>mental model</strong>. In Engrams, a Schema is the top of a three-layer pyramid:{' '}
+            <strong>one plain-English playbook</strong> backed by <strong>linked decisions and checks</strong>,
+            anchored directly to <strong>your repository folders and files</strong>.
+          </p>
         </div>
-      </section>
 
-      <!-- ══ 2. WHY A RUNTIME? (CATEGORICAL SEPARATION) ══ -->
-      <section id="runtime" class="content-section">
-        <h2 class="section-heading">Why a Schema Runtime?</h2>
-        <p class="section-description">
-          Other tools treat AI context as static text files or dead database records. A runtime is fundamentally different:
-          it actively perceives changes, clusters patterns, and executes directives at the exact point of action.
-        </p>
-
+        <!-- Compact 3-Card Contrast -->
         <div class="runtime-matrix">
           <div class="matrix-card">
-            <h3>Vector Databases &amp; ADR Lists (Passive)</h3>
-            <div class="matrix-flaw">Dead history waiting to be searched</div>
+            <h3>Vector Search &amp; Notes (Passive)</h3>
+            <div class="matrix-flaw">Sits idle unless queried</div>
             <p>
-              Stores hundreds of isolated notes. But the agent has no trigger condition — it doesn't know
-              <em>when</em> a rule applies. It either queries blindly or ignores your history completely.
+              Stores isolated notes, but your AI doesn't know <em>when</em> a rule applies—so it either searches blindly or ignores past decisions.
             </p>
           </div>
 
           <div class="matrix-card">
-            <h3>Prompt Stuffing &amp; <code>.cursorrules</code> (Static)</h3>
-            <div class="matrix-flaw">Brittle, manual, and bloated</div>
+            <h3>Giant Markdown Rules (Static)</h3>
+            <div class="matrix-flaw">Burns context on every prompt</div>
             <p>
-              Developers manually write rigid text rules that get dumped into every prompt regardless of relevance.
-              Consumes context window space and causes severe attention decay in reasoning models.
+              Dumping hundreds of lines of static rules into every chat wastes tokens on unrelated tasks and weakens model focus.
             </p>
           </div>
 
           <div class="matrix-card matrix-featured">
-            <h3>The Engrams Runtime (Active Schemas)</h3>
-            <div class="matrix-flaw text-burgundy">Continuous perception &amp; 1ms execution</div>
+            <h3>Engrams Playbooks (Active &amp; Local)</h3>
+            <div class="matrix-flaw text-burgundy">Fires in 1ms on matching files</div>
             <p>
-              Autonomously clusters codebase activity, formalizes triggers and directives, and intercepts agent
-              edits in 1ms with compact mental models.
+              Matches the exact folder or file your AI is about to touch and delivers only the relevant playbook, contracts, and checks.
             </p>
           </div>
         </div>
-      </section>
 
-      <!-- ══ 2B. THE TWO-ACT STORY: HUMAN + AGENT DEVELOPING & USING SCHEMAS ══ -->
-      <section id="story" class="content-section">
-        <h2 class="section-heading">How Humans and Agents Build &amp; Use Schemas Together</h2>
-        <p class="section-description">
-          You never hand-write a schema file. As you and your agent log decisions, patterns, and progress during
-          normal work, Engrams spots the recurring threads at the end of a session, asks the agent the right
-          questions, and lets you approve the mental model in plain words. From the very next session onward,
-          that schema guides your agent automatically and skips tens of thousands of tokens of file reads.
-        </p>
-
-        <div class="story-acts">
-          <!-- ACT I: DEVELOPING THE SCHEMA TOGETHER -->
-          <div class="act-panel">
-            <div class="act-banner">
-              <span class="act-tag">ACT I · AT SESSION CLOSE</span>
-              <h3 class="act-title">Developing a Schema Together</h3>
-              <p class="act-sub">
-                After weeks of building the knowledge graph, the developer closes the session. Nobody stopped to
-                write documentation — Engrams notices 12 uncovered decisions sharing the <code>graph</code> thread
-                across 11 files and 6 days, and prompts the agent with software-lens questions.
-              </p>
-            </div>
-
-            <div class="dialogue-timeline">
-              <!-- Step 1: Engrams prompts the agent at session close -->
-              <div class="turn-card turn-engrams">
-                <div class="turn-header">
-                  <span class="turn-actor actor-engrams">⬡ ENGRAMS CLI</span>
-                  <code class="turn-cmd">$ engrams session close --lens software --reads-skipped 12 --tokens-saved 18000</code>
-                </div>
-                <div class="turn-body">
-                  <p class="turn-note">
-                    Engrams returns <strong>schema_prompts</strong>: 12 uncovered decisions ordered in reading sequence,
-                    paired with software-lens questions and a ready-to-run propose command:
-                  </p>
-                  <pre class="turn-code"><code>&#123;
-  "schema_value": &#123;
-    "guided_retrievals": 4,
-    "schemas": [
-      &#123;"id": 1, "name": "performance-rules", "guided": 2&#125;,
-      &#123;"id": 2, "name": "what-to-build-next", "guided": 2&#125;
-    ]
-  &#125;,
-  "schema_prompts": [
-    &#123;
-      "key": "thread:graph",
-      "lens": "software",
-      "spread": &#123;"notes": 12, "files": 11, "days": 6&#125;,
-      "questions": [
-        "What invariant or rule must always hold true for graph?",
-        "Where is the boundary where this rule applies, and what sits outside it?",
-        "What breaks if this rule is violated?"
-      ],
-      "evidence": [
-        &#123;"kind": "decision", "id": 18, "anchors": ["src/ops/graph/rel.rs"],
-         "summary": "Schema v3: context_links gains origin/weight; canonical relationship algebra"&#125;,
-        &#123;"kind": "decision", "id": 19, "anchors": ["src/ops/graph/rebuild.rs"],
-         "summary": "graph ingest no-ops when since==HEAD (empty window guard)"&#125;,
-        &#123;"kind": "decision", "id": 21, "anchors": ["src/ops/link.rs"],
-         "summary": "Disjoint rel pairs rejected at link add: depends_on vs conflicts_with"&#125;,
-        &#123;"kind": "decision", "id": 26, "anchors": ["src/ops/graph/rebuild.rs"],
-         "summary": "Inference materialized as derived edges via EdgeSource"&#125;
-      ],
-      "propose_command": "engrams schema propose --thread graph --lens software --members decision:18,decision:20,... --name graph --statement \"&lt;claim&gt;\" --summary \"When &lt;condition&gt;: &lt;directive&gt;\""
-    &#125;
-  ]
-&#125;</code></pre>
-                </div>
-              </div>
-
-              <!-- Step 2: Agent drafts the proposal and asks the human in plain words -->
-              <div class="turn-card turn-agent">
-                <div class="turn-header">
-                  <span class="turn-actor actor-agent">🤖 LLM AGENT</span>
-                  <code class="turn-cmd">Synthesizes the 12 notes &amp; runs engrams schema propose</code>
-                </div>
-                <div class="turn-body">
-                  <p class="turn-note">
-                    The agent reads the 12 decisions, answers the lens questions, runs <code>schema propose</code>,
-                    and presents the proposed mental model to the developer in plain words:
-                  </p>
-                  <div class="agent-chat-bubble">
-                    <div class="chat-proposal-title">
-                      <strong>Proposal #1 — <code>graph-ontology-and-rebuild</code></strong>
-                      <span class="chat-badge">12 decisions · 11 files · 6 days</span>
-                    </div>
-                    <div class="chat-row">
-                      <span class="chat-k">CLAIM</span>
-                      <p>
-                        "The knowledge graph validates relationship algebra at link-write time and derives analytics,
-                        inverse edges, and code-node enrichment deterministically in memory during rebuild."
-                      </p>
-                    </div>
-                    <div class="chat-row">
-                      <span class="chat-k">INSTRUCTION</span>
-                      <p>
-                        "When editing graph links, ontology rules, or rebuild analytics: enforce <code>RelSpec</code>
-                        domain, range, and disjointness at link write time and keep derived edges and PageRank in the
-                        in-memory graph rebuild pass."
-                      </p>
-                    </div>
-                    <div class="chat-row">
-                      <span class="chat-k">SCOPE</span>
-                      <p>
-                        Paths: <code>src/ops/graph</code>, <code>src/ops/link.rs</code> · Tags: <code>graph</code>,
-                        <code>ontology</code>, <code>validation</code>
-                      </p>
-                    </div>
-                    <div class="chat-question">
-                      Confirm <code>proposal:1</code>, edit the wording, or reject?
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Step 3: Human confirms, agent activates the schema -->
-              <div class="turn-card turn-human">
-                <div class="turn-header">
-                  <span class="turn-actor actor-human">👤 DEVELOPER</span>
-                  <span class="turn-reply">"Confirm proposal:1 and proposal:2"</span>
-                </div>
-                <div class="turn-body">
-                  <p class="turn-note">
-                    The agent runs the printed command <code>engrams schema confirm proposal:1</code>. Engrams creates
-                    the active schema, links all 12 member decisions, and records its provenance:
-                  </p>
-                  <pre class="turn-code"><code>&#123;
-  "status": "success",
-  "schema": &#123;
-    "id": 3,
-    "name": "graph-ontology-and-rebuild",
-    "kind": "schema",
-    "member_count": 12,
-    "origin": &#123;"proposal_id": 1, "source": &#123;"kind": "thread", "ref": "graph"&#125;&#125;
-  &#125;
-&#125;</code></pre>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- ACT II: USING THE SCHEMA IN FUTURE WORK -->
-          <div class="act-panel act-panel-future">
-            <div class="act-banner banner-future">
-              <span class="act-tag tag-rose">ACT II · WEEKS LATER IN A NEW SESSION</span>
-              <h3 class="act-title">How the Schema Guides Future Work &amp; Saves Tokens</h3>
-              <p class="act-sub">
-                Weeks later, a fresh agent session starts work on a graph feature. It has zero conversation history —
-                and it doesn't need to read 11 source files to rediscover how the graph works.
-              </p>
-            </div>
-
-            <div class="dialogue-timeline">
-              <!-- Step 4: Before editing a file, advise intercepts with the schema + linked decisions/patterns -->
-              <div class="turn-card turn-engrams">
-                <div class="turn-header">
-                  <span class="turn-actor actor-engrams">⬡ PRE-EDIT INTERCEPT</span>
-                  <code class="turn-cmd">$ engrams advise src/ops/graph/rebuild.rs</code>
-                </div>
-                <div class="turn-body">
-                  <p class="turn-note">
-                    Before the agent edits a single line in <code>src/ops/graph/</code> (including brand-new files
-                    matched via <code>scope.paths</code>), Engrams returns the active schemas ahead of the specific
-                    decisions and regex/AST patterns anchored to that territory:
-                  </p>
-                  <pre class="turn-code"><code>&#123;
-  "schemas": [
-    &#123;
-      "id": 3,
-      "name": "graph-ontology-and-rebuild",
-      "statement": "The knowledge graph validates relationship algebra at link-write time and derives analytics, inverse edges, and code-node enrichment deterministically in memory during rebuild",
-      "summary": "When editing graph links, ontology rules, or rebuild analytics: enforce RelSpec domain, range, and disjointness at link write time and keep derived edges and PageRank in the in-memory graph rebuild pass",
-      "scope": &#123;"tags": ["graph", "ontology", "validation"], "paths": ["src/ops/graph", "src/ops/link.rs"]&#125;,
-      "matched_by": &#123;"via": "member_anchor", "value": "src/ops/graph/rebuild.rs"&#125;
-    &#125;,
-    &#123;
-      "id": 1,
-      "name": "performance-rules",
-      "summary": "Fires whenever I edit Rust code that creates, copies, or hands off collections and strings: the four allocation rules...",
-      "matched_by": &#123;"via": "member_anchor", "value": "src/ops"&#125;
-    &#125;
-  ],
-  "constraints": [
-    &#123;"type": "decision", "id": 19, "summary": "graph ingest no-ops when since==HEAD (empty window guard)"&#125;,
-    &#123;"type": "decision", "id": 26, "summary": "Inference materialized as derived edges via EdgeSource: inverse edges first"&#125;,
-    &#123;"type": "pattern",  "id": 7,  "name": "Borrowed SQL Parameters Only", "severity": "error"&#125;,
-    &#123;"type": "pattern",  "id": 9,  "name": "Enrich By Move Not get().clone()", "severity": "warn"&#125;
-  ]
-&#125;</code></pre>
-                </div>
-              </div>
-
-              <!-- Step 5: Agent drills into the schema or acts directly without reading 11 files -->
-              <div class="turn-card turn-agent">
-                <div class="turn-header">
-                  <span class="turn-actor actor-agent">🤖 LLM AGENT</span>
-                  <code class="turn-cmd">Applies guidance immediately · 0 exploratory file reads needed</code>
-                </div>
-                <div class="turn-body">
-                  <div class="agent-chat-bubble">
-                    <p style="margin: 0 0 0.75rem;">
-                      Guided by <code>graph-ontology-and-rebuild</code> and <code>performance-rules</code>:
-                    </p>
-                    <ul class="guidance-outcomes">
-                      <li>
-                        <strong>Right architecture on Turn 1:</strong> Keeps new relationship validation in
-                        <code>src/ops/link.rs</code> (<code>RelSpec</code>) and materializes derived edges in
-                        <code>src/ops/graph/rebuild.rs</code> without breaking the <code>since == HEAD</code> guard
-                        (Decision #19).
-                      </li>
-                      <li>
-                        <strong>Zero-allocation compliance:</strong> Borrows SQL parameters via
-                        <code>Vec&lt;&amp;dyn ToSql&gt;</code> and moves temporary lookup maps (Pattern #7, Pattern #9).
-                      </li>
-                      <li>
-                        <strong>On-demand drill-down:</strong> If the agent needs the full history or progress trail,
-                        one call to <code>engrams brief schema:3</code> returns all 12 linked decisions, contracts, and
-                        code symbols in a single payload.
-                      </li>
-                    </ul>
-                  </div>
-
-                  <div class="token-payoff-bar">
-                    <div class="payoff-stat">
-                      <span class="ps-label">Without Engrams</span>
-                      <span class="ps-val">11 file reads · ~18,400 tokens</span>
-                    </div>
-                    <div class="payoff-arrow">→</div>
-                    <div class="payoff-stat payoff-win">
-                      <span class="ps-label">With Schema Guidance</span>
-                      <span class="ps-val">1ms advise · ~420 tokens · 0 missed invariants</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ══ 3. WHAT IS A SCHEMA? (ISOMETRIC EXPLODED PYRAMID) ══ -->
-      <section id="what" class="content-section">
-        <h2 class="section-heading">What is a Schema?</h2>
-        <p class="section-description">
-          A Cognitive Schema is not an isolated note. It is the peak of an architectural pyramid:
-          <strong>an active mental model</strong> resting on <strong>linked decisions and standards</strong>,
-          which anchor directly into your <strong>concrete repository source code</strong>.
-        </p>
-
-        <!-- ── THE 3D ISOMETRIC PYRAMID BLUEPRINT (CALIBRATED VERTICAL ALIGNMENT) ── -->
+        <!-- Calibrated 3D Isometric Pyramid with Clean Horizontal Badges -->
         <div class="pyramid-showcase" data-pyramid>
-          <!-- Full-Container Overlay SVG for Leader Lines (Connects Pyramid Directly to Cards) -->
           <svg class="pyramid-overlay-lines" aria-hidden="true">
             <path class="leader-line line-3" data-tier="3" />
             <circle class="leader-dot dot-3-start" data-tier="3" r="4.5" />
@@ -361,11 +143,9 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
             <circle class="leader-dot dot-1-end" data-tier="1" r="4.5" />
           </svg>
 
-          <!-- Left Column: The 3D Exploded Isometric SVG Pyramid (Vertically Calibrated) -->
           <div class="pyramid-visual-col">
-            <svg viewBox="0 0 680 720" class="isometric-pyramid-svg" aria-label="Exploded 3D Isometric Schema Pyramid">
+            <svg viewBox="0 0 680 680" class="isometric-pyramid-svg" aria-label="Three-layer Schema Pyramid connecting source files, decisions, and an active playbook">
               <defs>
-                <!-- Tier 3: Burgundy & Rose Gradients -->
                 <linearGradient id="pyr-t3-left" x1="0" y1="0" x2="1" y2="1">
                   <stop offset="0%" stop-color="#89023e" />
                   <stop offset="100%" stop-color="#550126" />
@@ -375,7 +155,6 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
                   <stop offset="100%" stop-color="#89023e" />
                 </linearGradient>
 
-                <!-- Tier 2: Rose & Pale Blush Gradients -->
                 <linearGradient id="pyr-t2-top" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stop-color="#ffffff" />
                   <stop offset="100%" stop-color="#ffd9da" />
@@ -389,7 +168,6 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
                   <stop offset="100%" stop-color="#ea638c" />
                 </linearGradient>
 
-                <!-- Tier 1: Foundation Slate Gradients -->
                 <linearGradient id="pyr-t1-top" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stop-color="#fcf0f2" />
                   <stop offset="100%" stop-color="#edd2d6" />
@@ -408,326 +186,198 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
                 </filter>
               </defs>
 
-              <!-- Isometric Alignment Guidelines -->
               <g class="guide-struts" stroke="#ffd9da" stroke-width="1" stroke-dasharray="3 3">
-                <line x1="330" y1="60" x2="10" y2="595" />
-                <line x1="330" y1="60" x2="650" y2="595" />
-                <line x1="330" y1="160" x2="330" y2="675" />
+                <line x1="330" y1="55" x2="20" y2="565" />
+                <line x1="330" y1="55" x2="640" y2="565" />
+                <line x1="330" y1="155" x2="330" y2="640" />
               </g>
 
-              <!-- ── TIER 1: BASE PLATFORM (Code Anchors) ── -->
-              <g class="svg-tier-group tier-1-group" data-tier="1" filter="url(#tier-shadow)">
-                <!-- Top Face (Diamond) -->
-                <polygon points="330,470 547,525 330,580 113,525" fill="url(#pyr-t1-top)" stroke="#e0c2c6" stroke-width="1.5" />
-                <!-- Left Face -->
-                <polygon points="113,525 330,580 330,675 10,595" fill="url(#pyr-t1-left)" stroke="#1b2021" stroke-width="1" />
-                <!-- Right Face -->
-                <polygon points="330,580 547,525 650,595 330,675" fill="url(#pyr-t1-right)" stroke="#1b2021" stroke-width="1" />
-                <!-- Subtle Facet Line -->
-                <line x1="330" y1="580" x2="330" y2="675" stroke="#ffd9da" stroke-width="1.5" opacity="0.6" />
-                <!-- Label on Base -->
-                <text x="140" y="615" fill="#ffffff" font-family="var(--font-mono)" font-size="11" font-weight="800" letter-spacing="1" transform="rotate(16, 140, 615)">TIER 1: REPOSITORY CODE ANCHORS</text>
-                <!-- Anchor Dot for Leader Line -->
-                <circle id="tier-anchor-1" cx="598" cy="560" r="4.5" fill="#89023e" />
+              <!-- TIER 1: SOURCE FILES -->
+              <g class="svg-tier-group tier-1-group" data-tier="1" tabindex="0" role="button" aria-label="Layer 1: Repository Source Files" filter="url(#tier-shadow)">
+                <polygon points="330,445 540,498 330,552 120,498" fill="url(#pyr-t1-top)" stroke="#e0c2c6" stroke-width="1.5" />
+                <polygon points="120,498 330,552 330,640 20,565" fill="url(#pyr-t1-left)" stroke="#1b2021" stroke-width="1" />
+                <polygon points="330,552 540,498 640,565 330,640" fill="url(#pyr-t1-right)" stroke="#1b2021" stroke-width="1" />
+                <line x1="330" y1="552" x2="330" y2="640" stroke="#ffd9da" stroke-width="1.5" opacity="0.6" />
+                <rect x="234" y="486" width="192" height="24" rx="3" fill="rgba(27, 32, 33, 0.88)" />
+                <text x="330" y="502" text-anchor="middle" fill="#ffffff" font-family="var(--font-mono)" font-size="10.5" font-weight="800" letter-spacing="0.6">LAYER 1 · CODE ANCHORS</text>
+                <circle id="tier-anchor-1" cx="590" cy="532" r="4.5" fill="#89023e" />
               </g>
 
-              <!-- ── TIER 2: MIDDLE FRUSTUM (Decisions & Patterns) ── -->
-              <g class="svg-tier-group tier-2-group" data-tier="2" filter="url(#tier-shadow)">
-                <!-- Top Face (Diamond) -->
-                <polygon points="330,250 443,280 330,310 217,280" fill="url(#pyr-t2-top)" stroke="#ffd9da" stroke-width="1.5" />
-                <!-- Left Face -->
-                <polygon points="217,280 330,310 330,405 131,355" fill="url(#pyr-t2-left)" stroke="#89023e" stroke-width="1" />
-                <!-- Right Face -->
-                <polygon points="330,310 443,280 529,355 330,405" fill="url(#pyr-t2-right)" stroke="#89023e" stroke-width="1" />
-                <!-- Subtle Facet Line -->
-                <line x1="330" y1="310" x2="330" y2="405" stroke="#ffd9da" stroke-width="1.5" opacity="0.6" />
-                <!-- Label on Middle Tier -->
-                <text x="175" y="365" fill="#ffffff" font-family="var(--font-mono)" font-size="10" font-weight="800" letter-spacing="0.5" transform="rotate(16, 175, 365)">TIER 2: DECISIONS &amp; PATTERNS</text>
-                <!-- Anchor Dot for Leader Line -->
-                <circle id="tier-anchor-2" cx="486" cy="318" r="4.5" fill="#89023e" />
+              <!-- TIER 2: DECISIONS & PATTERNS -->
+              <g class="svg-tier-group tier-2-group" data-tier="2" tabindex="0" role="button" aria-label="Layer 2: Linked Decisions and Checks" filter="url(#tier-shadow)">
+                <polygon points="330,240 443,270 330,300 217,270" fill="url(#pyr-t2-top)" stroke="#ffd9da" stroke-width="1.5" />
+                <polygon points="217,270 330,300 330,392 131,342" fill="url(#pyr-t2-left)" stroke="#89023e" stroke-width="1" />
+                <polygon points="330,300 443,270 529,342 330,392" fill="url(#pyr-t2-right)" stroke="#89023e" stroke-width="1" />
+                <line x1="330" y1="300" x2="330" y2="392" stroke="#ffd9da" stroke-width="1.5" opacity="0.6" />
+                <rect x="226" y="258" width="208" height="24" rx="3" fill="rgba(137, 2, 62, 0.92)" />
+                <text x="330" y="274" text-anchor="middle" fill="#ffffff" font-family="var(--font-mono)" font-size="10.5" font-weight="800" letter-spacing="0.6">LAYER 2 · DECISIONS &amp; CHECKS</text>
+                <circle id="tier-anchor-2" cx="486" cy="306" r="4.5" fill="#89023e" />
               </g>
 
-              <!-- ── TIER 3: APEX CAP (Cognitive Schema) ── -->
-              <g class="svg-tier-group tier-3-group" data-tier="3" filter="url(#tier-shadow)">
-                <!-- Left Face (Triangle) -->
-                <polygon points="330,60 235,135 330,160" fill="url(#pyr-t3-left)" stroke="#ffd9da" stroke-width="1" />
-                <!-- Right Face (Triangle) -->
-                <polygon points="330,60 330,160 425,135" fill="url(#pyr-t3-right)" stroke="#ffd9da" stroke-width="1" />
-                <!-- Center Crease Highlight -->
-                <line x1="330" y1="60" x2="330" y2="160" stroke="#ffffff" stroke-width="1.5" opacity="0.8" />
-                <!-- Glowing Apex Peak Point -->
-                <circle cx="330" cy="60" r="4.5" fill="#ffffff" stroke="#89023e" stroke-width="2" />
-                <!-- Label on Apex -->
-                <text x="250" y="130" fill="#ffffff" font-family="var(--font-mono)" font-size="9" font-weight="900" letter-spacing="0.5" transform="rotate(16, 250, 130)">TIER 3: SCHEMA</text>
-                <!-- Anchor Dot for Leader Line -->
-                <circle id="tier-anchor-3" cx="378" cy="148" r="4.5" fill="#89023e" />
+              <!-- TIER 3: ACTIVE PLAYBOOK (SCHEMA) -->
+              <g class="svg-tier-group tier-3-group" data-tier="3" tabindex="0" role="button" aria-label="Layer 3: Active Playbook (Schema)" filter="url(#tier-shadow)">
+                <polygon points="330,55 235,132 330,156" fill="url(#pyr-t3-left)" stroke="#ffd9da" stroke-width="1" />
+                <polygon points="330,55 330,156 425,132" fill="url(#pyr-t3-right)" stroke="#ffd9da" stroke-width="1" />
+                <line x1="330" y1="55" x2="330" y2="156" stroke="#ffffff" stroke-width="1.5" opacity="0.8" />
+                <circle cx="330" cy="55" r="4.5" fill="#ffffff" stroke="#89023e" stroke-width="2" />
+                <rect x="242" y="164" width="176" height="23" rx="3" fill="#89023e" />
+                <text x="330" y="179" text-anchor="middle" fill="#ffffff" font-family="var(--font-mono)" font-size="10.5" font-weight="800" letter-spacing="0.6">LAYER 3 · PLAYBOOK</text>
+                <circle id="tier-anchor-3" cx="378" cy="144" r="4.5" fill="#89023e" />
               </g>
             </svg>
           </div>
 
-          <!-- Right Column: The Three Layered Cards -->
+          <!-- Right Column: Three Concrete Connected Cards -->
           <div class="pyramid-stack-col">
-            <!-- Level 3 Card: Schema -->
-            <div class="stack-tier-card card-tier-3 is-active" data-tier="3">
+            <div class="stack-tier-card card-tier-3 is-active" data-tier="3" tabindex="0">
               <div class="st-head">
-                <h3 class="st-card-heading text-burgundy">Tier 3: Cognitive Schema</h3>
-                <span class="st-status text-burgundy">● active mental model</span>
+                <h3 class="st-card-heading text-burgundy">Layer 3: Active Playbook (Schema)</h3>
+                <span class="st-status text-burgundy">● guided 67 sessions</span>
               </div>
               <div class="st-title">
                 <code>performance-rules</code>
-                <span class="st-telemetry">guided 14 sessions</span>
               </div>
               <div class="st-content">
                 <div class="st-field">
-                  <span class="st-k">⚡ TRIGGER</span>
-                  <p class="st-v">Fires whenever I edit Rust code handling collections &amp; strings</p>
+                  <span class="st-k">⚡ WHEN IT FIRES</span>
+                  <p class="st-v">Whenever the AI edits Rust code in <code>src/</code> or <code>src/ops/</code></p>
                 </div>
                 <div class="st-field">
-                  <span class="st-k">📋 DIRECTIVE</span>
+                  <span class="st-k">📋 WHAT TO DO</span>
                   <div class="st-v directive-box">
-                    The four allocation rules (borrow params, keep borrowed, consume by move) plus staged checker.
+                    Borrow SQL parameters, keep string slices borrowed through transforms, and move temporary lookup maps instead of cloning.
                   </div>
                 </div>
               </div>
             </div>
 
-            <!-- Level 2 Card: Decisions -->
-            <div class="stack-tier-card card-tier-2" data-tier="2">
+            <div class="stack-tier-card card-tier-2" data-tier="2" tabindex="0">
               <div class="st-head">
-                <h3 class="st-card-heading">Tier 2: Linked Decisions &amp; Patterns</h3>
-                <span class="st-status">architectural standards</span>
+                <h3 class="st-card-heading">Layer 2: Linked Decisions &amp; Checks</h3>
+                <span class="st-status">6 bundled items</span>
               </div>
               <div class="st-chips-grid">
                 <div class="st-chip">
-                  <span class="chip-k">Decision #88</span>
-                  <span class="chip-v">Borrowed SQL parameters (Vec&lt;&amp;dyn ToSql&gt;)</span>
+                  <span class="chip-k">Pattern #7 (Error Gate)</span>
+                  <span class="chip-v">Borrow SQL params via Vec&lt;&amp;dyn ToSql&gt;</span>
                 </div>
                 <div class="st-chip">
-                  <span class="chip-k">Decision #91</span>
-                  <span class="chip-v">Static vocabulary returns Cow&lt;str&gt;</span>
+                  <span class="chip-k">Pattern #8 (Warn Gate)</span>
+                  <span class="chip-v">Keep Cow&lt;str&gt; borrowed in string chains</span>
                 </div>
                 <div class="st-chip">
-                  <span class="chip-k">Pattern #11</span>
-                  <span class="chip-v">Single-source row projections</span>
-                </div>
-                <div class="st-chip">
-                  <span class="chip-k">Pattern #12</span>
-                  <span class="chip-v">Enrich by move, not get().clone()</span>
+                  <span class="chip-k">Pattern #9 &amp; #12</span>
+                  <span class="chip-v">Consume lookup maps by move, not .clone()</span>
                 </div>
                 <div class="st-chip chip-tool">
-                  <span class="chip-k">Checker Tool</span>
-                  <span class="chip-v">engrams check --staged (pre-commit)</span>
+                  <span class="chip-k">Pre-Commit Enforcement</span>
+                  <span class="chip-v">engrams check --staged</span>
                 </div>
               </div>
             </div>
 
-            <!-- Level 1 Card: Anchors -->
-            <div class="stack-tier-card card-tier-1" data-tier="1">
+            <div class="stack-tier-card card-tier-1" data-tier="1" tabindex="0">
               <div class="st-head">
-                <h3 class="st-card-heading">Tier 1: Repository Code Anchors</h3>
-                <span class="st-status">grounded code reality</span>
+                <h3 class="st-card-heading">Layer 1: Repository Code Anchors</h3>
+                <span class="st-status">real source paths</span>
               </div>
               <div class="st-anchors-list">
                 <div class="st-anchor">
                   <span class="anchor-glyph">⚓</span>
                   <code>src/ops/schemas/retrieval.rs</code>
-                  <span class="anchor-meta">surface_counts · enrich_members</span>
+                  <span class="anchor-meta">hot retrieval queries</span>
                 </div>
                 <div class="st-anchor">
                   <span class="anchor-glyph">⚓</span>
-                  <code>src/ops/schemas/list.rs</code>
-                  <span class="anchor-meta">resolve_schema · row_json</span>
+                  <code>src/ops/advise.rs</code>
+                  <span class="anchor-meta">1ms pre-edit check</span>
                 </div>
                 <div class="st-anchor">
                   <span class="anchor-glyph">⚓</span>
-                  <code>src/ops/schemas/gates.rs</code>
-                  <span class="anchor-meta">gates_pass · claimed_territory</span>
+                  <code>src/ops/check.rs</code>
+                  <span class="anchor-meta">staged regex &amp; AST runner</span>
                 </div>
               </div>
             </div>
           </div>
         </div>
+      </section>
 
-        <!-- Real Specimen 2: Strategic Planning Schema -->
-        <div class="specimen-card" style="margin-top: 3.5rem;">
-          <div class="sc-header">
-            <div class="sc-title">
-              <span class="sc-badge badge-rose">STRATEGIC SCHEMA</span>
-              <code>what-to-build-next</code>
-            </div>
-            <div class="sc-meta-group">
-              <span class="sc-status">● active · guided 16 sessions</span>
-              <span class="sc-centroid">centroid: roadmap: 1 · planning: 1 · versioning: 1</span>
-            </div>
-          </div>
-
-          <div class="sc-content">
-            <div class="sc-row">
-              <span class="sc-k">⚡ MENTAL TRIGGER</span>
-              <div class="sc-v">
-                <strong>When does this mental model activate?</strong>
-                <p>Fires when planning releases, evaluating roadmap priorities, or drafting new feature specifications</p>
-              </div>
-            </div>
-            <div class="sc-row">
-              <span class="sc-k">📋 CONCEPTUAL DIRECTIVE</span>
-              <div class="sc-v">
-                <strong>What operational paradigm is enforced?</strong>
-                <p class="rule-box warm">
-                  The pack that answers "what should engrams do next?": the 2026 agent-memory research survey (8 saved findings), the decision that turned it into a tiered version-by-version roadmap, and the survey session note. My learn → plan → ship loop — read this before writing any new spec.
-                </p>
-              </div>
-            </div>
-            <div class="sc-row">
-              <span class="sc-k">🔗 BUNDLED MEMBERS</span>
-              <div class="sc-v">
-                <strong>What decisions, research, and progress notes are unified?</strong>
-                <div class="sc-members">
-                  <span class="m-pill">Decision #74: Tiered version roadmap</span>
-                  <span class="m-pill">Research: 2026 agent-memory survey (8 findings)</span>
-                  <span class="m-pill">Progress: Survey session notes &amp; synthesis</span>
-                  <span class="m-pill anchor">Anchor: specs/</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="contrast-callout">
-          <h3>Why this is an architectural mental model, not a linter rule</h3>
-          <p>
-            Notice how both schemas capture <strong>how an expert thinks</strong>: 
-            <code>performance-rules</code> doesn't just block a single function call; it packages four architectural decisions, two code files, and a validation checker into an instant zero-allocation posture. 
-            <code>what-to-build-next</code> packages a research survey and roadmap decisions into a planning protocol. 
-            Your AI receives the complete mental model on Turn 1 before writing a single line of code.
+      <!-- ══ 3. INTERACTIVE PRE-EDIT SIMULATOR ══ -->
+      <section id="simulator" class="content-section">
+        <div class="editorial-measure">
+          <span class="sec-kicker">02 · LIVE PRE-EDIT COMPARISON</span>
+          <h2 class="section-heading">Without Engrams vs. With Engrams</h2>
+          <p class="section-description">
+            Click any file below to compare what a cold AI guesses against what <code>engrams advise</code> hands it
+            in ~1ms before editing.
           </p>
         </div>
+        <InterceptSimulator />
       </section>
 
-      <!-- ══ 4. HOW THE RUNTIME LEARNS: FINDS, DEFINES, REFINES, EXECUTES ══ -->
-      <section id="lifecycle" class="content-section">
-        <h2 class="section-heading">How the Runtime Learns</h2>
-        <p class="section-description">
-          The human brain doesn't require manual file editing to form intuition. Engrams runs a continuous
-          cognitive loop: perceiving clusters, defining boundaries, adapting to drift, and executing just in time.
-        </p>
+      <!-- ══ 4. STATIC 4-STEP WORKFLOW LIST ══ -->
+      <section id="workflow" class="content-section">
+        <div class="editorial-measure">
+          <span class="sec-kicker">03 · HUMAN + AI COLLABORATION LOOP</span>
+          <h2 class="section-heading">Zero Manual Rule-Writing: How Playbooks Emerge</h2>
+          <p class="section-description">
+            You never maintain a brittle rules file by hand. Playbooks grow naturally out of your everyday coding
+            sessions in four steps:
+          </p>
+        </div>
 
-        <div class="loop-grid">
-          <!-- Step 1: Finds -->
-          <div class="loop-card">
-            <h3>1. Finds</h3>
-            <p>
-              As you commit code and log decisions, graph community detection identifies natural clusters
-              of co-edited files and decisions in local SQLite.
-            </p>
-            <div class="lc-code"><code>$ engrams schema scan</code></div>
-          </div>
+        <ol class="wf-static-list">
+          {workflowSteps.map((ws) => (
+            <li class="wf-step-card">
+              <span class="wfd-badge">{ws.badge}</span>
+              <h3 class="wfd-heading">{ws.title}</h3>
+              <p class="wfd-summary">{ws.summary}</p>
+              <div class="wfd-outcome">
+                <strong>Why it matters:</strong> {ws.outcome}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
 
-          <!-- Step 2: Proposes -->
-          <div class="loop-card">
-            <h3>2. Proposes</h3>
-            <p>
-              At session close, Engrams surfaces candidate clusters with ready-to-fill propose commands. Your agent
-              drafts a plain-language claim, trigger-and-rule instruction, and scope over the evidence.
-            </p>
-            <div class="lc-code"><code>$ engrams schema propose --from decision:88 --statement "..." --trigger "..." --rule "..."</code></div>
-          </div>
+      <!-- ══ 5. RETIRING OUTDATED DECISIONS + PRODUCTION ATLAS PROOF ══ -->
+      <section id="guardrails" class="content-section">
+        <div class="editorial-measure">
+          <span class="sec-kicker">04 · STAYING ACCURATE AS CODE EVOLVES</span>
+          <h2 class="section-heading">Outdated Decisions Retire Automatically</h2>
+          <p class="section-description">
+            Requirements change. Flat markdown docs and vector stores keep feeding abandoned experiments into your AI's
+            prompt. Engrams links new decisions with <code>supersedes</code> so retired rules step aside cleanly.
+          </p>
+        </div>
 
-          <!-- Step 3: Confirms & Refines -->
-          <div class="loop-card">
-            <h3>3. Confirms &amp; Refines</h3>
-            <p>
-              You confirm or edit the reviewed proposal (or refine existing schemas with claims and scope paths),
-              while Engrams tracks drift and retrieval telemetry.
-            </p>
-            <div class="lc-code"><code>$ engrams schema confirm proposal:1</code></div>
-          </div>
+        <PivotGuardrailRadar showPatterns={false} />
 
-          <!-- Step 4: Executes -->
-          <div class="loop-card lc-featured">
-            <h3>4. Executes</h3>
+        <!-- Production Case-Study Banner Linking to /atlas -->
+        <div class="atlas-proof-banner">
+          <div class="apb-copy">
+            <span class="sec-kicker">PROVEN AT PRODUCTION SCALE · {meta.activeDays} ACTIVE DAYS</span>
+            <h3>Explore {meta.graphNodesTotal.toLocaleString()} Real Nodes &amp; 40 Specimens in the Knowledge Atlas</h3>
             <p>
-              Tomorrow, your AI touches matching files. <code>engrams advise</code> intercepts the edit in 1ms,
-              injecting the active schema before a single line is written.
+              Browse real playbooks, enforceable anti-pattern checks, and the 7-domain codebase map from both{' '}
+              <code>engrams-cli</code> and a multi-tenant production monorepo ({meta.nodesByType.decision} decisions,{' '}
+              {meta.nodesByType.system_pattern} standards, {meta.nodesByType.code} source files).
             </p>
-            <div class="lc-code"><code>$ engrams advise src/ops/schemas/retrieval.rs</code></div>
           </div>
+          <a href="/atlas" class="btn-action primary">Open Knowledge Atlas ↗</a>
         </div>
       </section>
 
-      <!-- ══ 5. THREE COMMANDS THAT RUN IT ══ -->
-      <section class="content-section">
-        <h2 class="section-heading">Three Operational Levers</h2>
-        <p class="section-description">
-          Your AI executes the advice automatically. You steer the runtime with three high-leverage commands.
-        </p>
-
-        <div class="cmd-stack">
-          <div class="cmd-box">
-            <div class="cb-chrome">
-              <span class="cb-cmd">$ engrams advise src/ops/schemas/retrieval.rs</span>
-            </div>
-            <pre class="cb-body"><code>&#123;
-  "schemas": [
-    &#123;
-      "id": 1,
-      "name": "performance-rules",
-      "statement": "Hot retrieval and enrichment paths must avoid avoidable allocations and clones",
-      "summary": "Fires whenever I edit Rust code that creates, copies, or hands off collections...",
-      "scope": &#123;"tags": ["performance", "rust"], "paths": ["src/ops"]&#125;,
-      "matched_by": &#123;"via": "member_anchor", "value": "src/ops/schemas/retrieval.rs"&#125;,
-      "guided": 14
-    &#125;
-  ],
-  "constraints": [ ... ]
-&#125;</code></pre>
-          </div>
-
-          <div class="cmd-box">
-            <div class="cb-chrome">
-              <span class="cb-cmd">$ engrams schema show performance-rules</span>
-            </div>
-            <pre class="cb-body"><code>&#123;
-  "name": "performance-rules",
-  "statement": "Hot retrieval and enrichment paths must avoid avoidable allocations and clones",
-  "summary": "Fires whenever I edit Rust code that creates, copies, or hands off collections...",
-  "scope": &#123;"tags": ["performance", "rust"], "paths": ["src/ops"]&#125;,
-  "origin": &#123;"proposal_id": 1, "source": &#123;"kind": "candidate", "ref": "decision:88,decision:91"&#125;&#125;,
-  "guided": 14,
-  "members": [
-    &#123;"kind": "decision", "id": 88, "summary": "Borrowed SQL parameter lists"&#125;,
-    &#123;"kind": "decision", "id": 91, "summary": "Static vocabulary returns Cow"&#125;
-  ]
-&#125;</code></pre>
-          </div>
-
-          <div class="cmd-box">
-            <div class="cb-chrome">
-              <span class="cb-cmd">$ engrams session close --pr 42</span>
-            </div>
-            <pre class="cb-body"><code>&#123;
-  "schema_value": &#123;"guided_retrievals": 6, "distinct_schemas": 2, "schemas": [&#123;"id": 1, "name": "performance-rules", "guided": 4&#125;]&#125;,
-  "schema_prompts": [
-    &#123;"key": "candidate:decision:88", "lens": "software", "propose_command": "engrams schema propose --from decision:88 --lens software --name performance-rules --statement \"&lt;claim&gt;\" --summary \"When &lt;condition&gt;: &lt;directive&gt;\""&#125;
-  ]
-&#125;</code></pre>
-          </div>
-        </div>
-      </section>
-
-      <!-- ══ 6. INSTALL ══ -->
-      <section class="install-section">
+      <!-- ══ 6. INSTALL CTA ══ -->
+      <section class="install-section" id="install">
         <div class="install-box">
-          <h2>Give your AI the mental models it deserves.</h2>
-          <p>Local SQLite engine. 0MB background memory. 1ms query execution.</p>
-          <div class="install-code">
-            <code>cargo install engrams-cli</code>
-            <span class="sep">or</span>
-            <code>brew install stevebrownlee/tap/engrams</code>
-          </div>
+          <h2>Give your AI project memory in 60 seconds.</h2>
+          <p>Single local Rust binary · Embedded SQLite · 0 MB idle memory · ~1ms pre-edit checks.</p>
+          <InstallSnippet />
           <div class="install-actions">
-            <a href="/docs/quick-start" class="btn-action primary">5-Minute Quick Start</a>
-            <a href="/docs/guide/cognitive-schemas" class="btn-action secondary">Read the Full Guide</a>
+            <a href="/docs/quick-start" class="btn-action primary">Run the 5-Minute Quick Start →</a>
+            <a href="/docs/reference/ai-tool-setup" class="btn-action secondary">Setup for Claude, Cursor &amp; Codex</a>
           </div>
         </div>
       </section>
@@ -736,9 +386,11 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
     <!-- ── FOOTER ── -->
     <footer class="bottom-footer">
       <div class="footer-wrap">
-        <span class="footer-brand">⬡ ENGRAMS · Apache-2.0 · The Schema Runtime for AI Agents</span>
+        <span class="footer-brand">⬡ ENGRAMS · Apache-2.0 · Active Project Memory for AI Agents</span>
         <div class="footer-links">
-          <a href="/docs/guide/cognitive-schemas">Cognitive Schemas</a>
+          <a href="/atlas">Knowledge Atlas</a>
+          <a href="/docs/quick-start">Quick Start</a>
+          <a href="/docs/guide/cognitive-schemas">Schemas Guide</a>
           <a href="/docs/getting-started">Docs</a>
           <a href="/docs/reference/cli">CLI Reference</a>
           <a href="https://github.com/stevebrownlee/engrams-cli" target="_blank" rel="noopener">GitHub</a>
@@ -746,99 +398,79 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
       </div>
     </footer>
 
-    <!-- ── DYNAMIC LEADER LINES & TIER HOVER SCRIPT ── -->
+    <!-- ── PYRAMID CONNECTOR SCRIPT ── -->
     <script>
-      function initPyramid() {
+      function initLandingInteractions() {
+        // Pyramid Leader Lines + Hover/Click/Focus Parity
         const showcase = document.querySelector('[data-pyramid]');
         if (!showcase) return;
 
-        const svgGroups = showcase.querySelectorAll('.svg-tier-group');
-        const cards = showcase.querySelectorAll('.stack-tier-card');
+        const svgGroups = showcase.querySelectorAll<SVGGElement>('.svg-tier-group');
+        const cards = showcase.querySelectorAll<HTMLElement>('.stack-tier-card');
 
         function updateConnectors() {
-          const sRect = showcase.getBoundingClientRect();
-
+          const sRect = showcase!.getBoundingClientRect();
           [3, 2, 1].forEach((tier) => {
             const anchor = document.getElementById(`tier-anchor-${tier}`);
-            const card = showcase.querySelector(`.card-tier-${tier}`);
-            const path = showcase.querySelector(`.line-${tier}`);
-            const dotStart = showcase.querySelector(`.dot-${tier}-start`);
-            const dotEnd = showcase.querySelector(`.dot-${tier}-end`);
-
+            const card = showcase!.querySelector(`.card-tier-${tier}`);
+            const path = showcase!.querySelector(`.line-${tier}`);
+            const dotStart = showcase!.querySelector(`.dot-${tier}-start`);
+            const dotEnd = showcase!.querySelector(`.dot-${tier}-end`);
             if (!anchor || !card || !path) return;
 
             const aRect = anchor.getBoundingClientRect();
             const cRect = card.getBoundingClientRect();
-
-            // Point 1: Center of anchor dot on the pyramid tier facet
             const x1 = Math.round(aRect.left + aRect.width / 2 - sRect.left);
             const y1 = Math.round(aRect.top + aRect.height / 2 - sRect.top);
-
-            // Point 2: Exact left border of the card box, vertically centered on the box!
             const x2 = Math.round(cRect.left - sRect.left);
             const y2 = Math.round(cRect.top + cRect.height / 2 - sRect.top);
 
             if (x2 > x1 + 10) {
-              // Nearly horizontal dogleg line straight from pyramid tier into the card box
               const midX = Math.round(x1 + (x2 - x1) * 0.45);
               path.setAttribute('d', `M ${x1} ${y1} L ${midX} ${y2} L ${x2} ${y2}`);
               if (dotStart) {
-                dotStart.setAttribute('cx', x1);
-                dotStart.setAttribute('cy', y1);
-                dotStart.style.display = '';
+                dotStart.setAttribute('cx', String(x1));
+                dotStart.setAttribute('cy', String(y1));
+                (dotStart as HTMLElement).style.display = '';
               }
               if (dotEnd) {
-                dotEnd.setAttribute('cx', x2);
-                dotEnd.setAttribute('cy', y2);
-                dotEnd.style.display = '';
+                dotEnd.setAttribute('cx', String(x2));
+                dotEnd.setAttribute('cy', String(y2));
+                (dotEnd as HTMLElement).style.display = '';
               }
-              path.style.display = '';
+              (path as HTMLElement).style.display = '';
             } else {
-              path.style.display = 'none';
-              if (dotStart) dotStart.style.display = 'none';
-              if (dotEnd) dotEnd.style.display = 'none';
+              (path as HTMLElement).style.display = 'none';
+              if (dotStart) (dotStart as HTMLElement).style.display = 'none';
+              if (dotEnd) (dotEnd as HTMLElement).style.display = 'none';
             }
           });
         }
 
-        function activateTier(tierNum) {
-          svgGroups.forEach((g) => {
-            if (g.getAttribute('data-tier') === tierNum) {
-              g.classList.add('is-hovered');
-            } else {
-              g.classList.remove('is-hovered');
-            }
-          });
-          cards.forEach((c) => {
-            if (c.getAttribute('data-tier') === tierNum) {
-              c.classList.add('is-active');
-            } else {
-              c.classList.remove('is-active');
-            }
-          });
-          const path = showcase.querySelector(`.line-${tierNum}`);
-          const dotStart = showcase.querySelector(`.dot-${tierNum}-start`);
-          const dotEnd = showcase.querySelector(`.dot-${tierNum}-end`);
+        function activateTier(tierNum: string | null) {
+          if (!tierNum) return;
+          svgGroups.forEach((g) => g.classList.toggle('is-hovered', g.getAttribute('data-tier') === tierNum));
+          cards.forEach((c) => c.classList.toggle('is-active', c.getAttribute('data-tier') === tierNum));
           [3, 2, 1].forEach((t) => {
-            const p = showcase.querySelector(`.line-${t}`);
-            const ds = showcase.querySelector(`.dot-${t}-start`);
-            const de = showcase.querySelector(`.dot-${t}-end`);
-            if (p) p.classList.toggle('is-active', t.toString() === tierNum);
-            if (ds) ds.classList.toggle('is-active', t.toString() === tierNum);
-            if (de) de.classList.toggle('is-active', t.toString() === tierNum);
+            const on = t.toString() === tierNum;
+            showcase!.querySelector(`.line-${t}`)?.classList.toggle('is-active', on);
+            showcase!.querySelector(`.dot-${t}-start`)?.classList.toggle('is-active', on);
+            showcase!.querySelector(`.dot-${t}-end`)?.classList.toggle('is-active', on);
           });
         }
 
         svgGroups.forEach((g) => {
-          g.addEventListener('mouseenter', () => {
-            activateTier(g.getAttribute('data-tier'));
-          });
+          const t = g.getAttribute('data-tier');
+          g.addEventListener('mouseenter', () => activateTier(t));
+          g.addEventListener('focus', () => activateTier(t));
+          g.addEventListener('click', () => activateTier(t));
         });
 
         cards.forEach((c) => {
-          c.addEventListener('mouseenter', () => {
-            activateTier(c.getAttribute('data-tier'));
-          });
+          const t = c.getAttribute('data-tier');
+          c.addEventListener('mouseenter', () => activateTier(t));
+          c.addEventListener('focus', () => activateTier(t));
+          c.addEventListener('click', () => activateTier(t));
         });
 
         window.addEventListener('resize', updateConnectors);
@@ -846,38 +478,30 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
           const ro = new ResizeObserver(updateConnectors);
           ro.observe(showcase);
         }
-        // Run immediately after layout settles
-        setTimeout(updateConnectors, 20);
-        setTimeout(updateConnectors, 150);
-        setTimeout(updateConnectors, 400);
+        activateTier('3');
+        setTimeout(updateConnectors, 30);
+        setTimeout(updateConnectors, 200);
       }
 
       if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initPyramid);
+        document.addEventListener('DOMContentLoaded', initLandingInteractions);
       } else {
-        initPyramid();
+        initLandingInteractions();
       }
     </script>
   </body>
 </html>
 
 <style>
-  /* ============================================================
-     COOLORS PALETTE:
-     #ffd9da (Pale Rose) | #ea638c (Vibrant Rose) |
-     #89023e (Burgundy)  | #30343f (Slate)        | #1b2021 (Night)
-     DOMINANT 3D ISOMETRIC PYRAMID WITH FULL-SPAN LEADER LINES
-     ============================================================ */
-
   :root {
-    --c-rose-pale:   #ffd9da;
-    --c-rose:        #ea638c;
-    --c-burgundy:    #89023e;
-    --c-slate:       #30343f;
-    --c-night:       #1b2021;
-    --c-white:       #ffffff;
+    --c-rose-pale: #ffd9da;
+    --c-rose: #ea638c;
+    --c-burgundy: #89023e;
+    --c-slate: #30343f;
+    --c-night: #1b2021;
+    --c-white: #ffffff;
     --c-surface-subtle: #fff8f8;
-    --c-border:      #ffd9da;
+    --c-border: #ffd9da;
     --c-border-strong: #ea638c;
     --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
     --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -893,833 +517,356 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
     -webkit-font-smoothing: antialiased;
   }
 
+  .page-content > *,
+  .pyramid-visual-col,
+  .pyramid-stack-col {
+    min-width: 0;
+  }
+
   /* ── TOP BAR ── */
   .top-bar {
     position: fixed;
     top: 0; left: 0; right: 0;
     z-index: 100;
-    background: rgba(255, 255, 255, 0.95);
-    border-bottom: 1px solid var(--c-border);
+    background: rgba(255, 255, 255, 0.96);
+    border-bottom: 1px solid #e6e8ee;
     backdrop-filter: blur(8px);
   }
   .bar-inner {
     max-width: 76rem;
     margin: 0 auto;
-    padding: 0.85rem 1.5rem;
+    padding: 0.8rem 1.5rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 1rem;
   }
   .brand { display: flex; align-items: baseline; gap: 0.4rem; text-decoration: none; color: var(--c-night); }
   .glyph { color: var(--c-burgundy); font-size: 1.15rem; font-weight: 900; }
-  .name { font-family: var(--font-mono); font-weight: 900; font-size: 1.05rem; letter-spacing: 0.05em; color: var(--c-night); }
+  .name { font-family: var(--font-mono); font-weight: 900; font-size: 1.02rem; letter-spacing: 0.05em; color: var(--c-night); }
   .version { font-family: var(--font-mono); font-size: 0.72rem; color: var(--c-rose); margin-left: 0.2rem; font-weight: 700; }
-  .nav { display: flex; gap: 1.4rem; }
-  .nav a { font-family: var(--font-mono); font-size: 0.82rem; color: var(--c-slate); text-decoration: none; font-weight: 600; transition: color 0.15s; }
+  .nav { display: flex; gap: 1.25rem; align-items: center; }
+  .nav a { font-family: var(--font-mono); font-size: 0.8rem; color: var(--c-slate); text-decoration: none; font-weight: 600; transition: color 0.15s; white-space: nowrap; }
   .nav a:hover { color: var(--c-burgundy); }
   .nav a.highlight { color: var(--c-burgundy); font-weight: 800; }
-  @media (max-width: 760px) { .nav a:not(:last-child):not(.highlight) { display: none; } }
+  @media (max-width: 860px) { .nav { gap: 0.85rem; } .nav a:not(:nth-last-child(-n+3)) { display: none; } }
 
   /* ── MAIN CONTAINER ── */
   .page-content {
     max-width: 76rem;
     margin: 0 auto;
-    padding: 7rem 1.5rem 4rem;
+    padding: 6.2rem 1.5rem 3.5rem;
   }
 
-  /* ── 1. HERO ── */
-  .hero-section {
-    margin-bottom: 5.5rem;
-    text-align: left;
-    padding: 2.5rem 0 1rem;
-  }
-  .hero-title {
-    font-size: clamp(2.5rem, 5.8vw, 4.4rem);
-    font-weight: 900;
-    line-height: 1.08;
-    letter-spacing: -0.03em;
-    color: var(--c-night);
-    margin: 0 0 1.6rem;
-  }
-  .hero-title .accent {
-    color: var(--c-burgundy);
-    display: block;
-  }
-  .hero-lede {
-    font-size: 1.25rem;
-    line-height: 1.65;
-    color: var(--c-slate);
-    max-width: 52rem;
-    margin-bottom: 2.4rem;
-  }
-  .hero-lede strong { color: var(--c-night); }
-  .hero-actions { display: flex; gap: 1rem; flex-wrap: wrap; }
-
-  /* ── SHARP BUTTONS ── */
-  .btn-action {
+  :global(.btn-action) {
     display: inline-flex;
     align-items: center;
-    padding: 0.8rem 1.6rem;
+    padding: 0.75rem 1.45rem;
     font-family: var(--font-mono);
-    font-size: 0.85rem;
+    font-size: 0.82rem;
     font-weight: 800;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     text-decoration: none;
     border-radius: 2px;
     border: 2px solid transparent;
     cursor: pointer;
     transition: all 0.15s;
   }
-  .btn-action.primary {
+  :global(.btn-action.primary) {
     background: var(--c-burgundy);
     color: #ffffff;
     border-color: var(--c-burgundy);
   }
-  .btn-action.primary:hover {
+  :global(.btn-action.primary:hover) {
     background: #6a0130;
     border-color: #6a0130;
-    box-shadow: 0 4px 14px rgba(137, 2, 62, 0.35);
+    box-shadow: 0 4px 14px rgba(137, 2, 62, 0.3);
+    text-decoration: none;
   }
-  .btn-action.secondary {
+  :global(.btn-action.secondary) {
     background: var(--c-white);
     color: var(--c-burgundy);
     border-color: var(--c-burgundy);
   }
-  .btn-action.secondary:hover {
+  :global(.btn-action.secondary:hover) {
     background: var(--c-rose-pale);
     color: #550126;
+    text-decoration: none;
   }
 
   /* ── SECTION HEADINGS ── */
-  .content-section {
-    margin-bottom: 6rem;
-    padding-top: 3.5rem;
-    border-top: 2px solid var(--c-rose-pale);
-  }
-  .section-heading {
-    font-size: clamp(2rem, 4vw, 3rem);
-    font-weight: 900;
-    color: var(--c-night);
-    letter-spacing: -0.02em;
-    margin: 0 0 1rem;
-    line-height: 1.15;
-  }
-  .section-description {
-    font-size: 1.18rem;
-    color: var(--c-slate);
-    line-height: 1.65;
-    max-width: 52rem;
-    margin-bottom: 2.8rem;
-  }
-  .section-description strong { color: var(--c-night); }
-
-  /* ── 2. RUNTIME MATRIX ── */
-  .runtime-matrix {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 1.5rem;
-  }
-  .matrix-card {
-    background: var(--c-surface-subtle);
-    border: 1px solid var(--c-border);
-    padding: 2rem 1.8rem;
-    border-radius: 2px;
-    display: flex;
-    flex-direction: column;
-  }
-  .matrix-featured {
-    border: 2px solid var(--c-rose);
-    background: #ffffff;
-    box-shadow: 0 8px 30px rgba(234, 99, 140, 0.12);
-  }
-  .matrix-card h3 {
-    font-size: 1.3rem;
-    font-weight: 800;
-    color: var(--c-night);
-    margin: 0 0 0.4rem;
-  }
-  .matrix-flaw {
-    font-family: var(--font-mono);
-    font-size: 0.88rem;
-    color: var(--c-slate);
-    margin-bottom: 1rem;
-    font-weight: 700;
-  }
-  .text-burgundy { color: var(--c-burgundy); }
-  .text-rose { color: var(--c-rose); }
-  .matrix-card p {
-    font-size: 0.95rem;
-    color: var(--c-slate);
-    line-height: 1.65;
-    margin: 0;
-  }
-  .matrix-card strong { color: var(--c-night); }
-
-  /* ── 2B. TWO-ACT STORY: HUMAN + AGENT DEVELOPING & USING SCHEMAS ── */
-  .story-acts {
-    display: flex;
-    flex-direction: column;
-    gap: 2.75rem;
-  }
-  .act-panel {
-    background: var(--c-surface-subtle);
-    border: 2px solid var(--c-border);
-    border-radius: 2px;
-    overflow: hidden;
-    box-shadow: 0 8px 28px rgba(27, 32, 33, 0.05);
-  }
-  .act-panel-future {
-    border-color: var(--c-rose);
-    background: #ffffff;
-  }
-  .act-banner {
-    padding: 1.8rem 2rem 1.5rem;
-    background: #ffffff;
-    border-bottom: 2px solid var(--c-border);
-  }
-  .banner-future {
-    background: #fff8f9;
-    border-bottom-color: var(--c-rose-pale);
-  }
-  .act-tag {
+  .editorial-measure { max-width: 52rem; }
+  .sec-kicker {
     display: inline-block;
     font-family: var(--font-mono);
     font-size: 0.72rem;
     font-weight: 800;
     letter-spacing: 0.08em;
-    background: var(--c-burgundy);
-    color: #ffffff;
-    padding: 0.2rem 0.6rem;
-    border-radius: 2px;
-    margin-bottom: 0.6rem;
+    color: var(--c-burgundy);
+    margin-bottom: 0.4rem;
   }
-  .act-tag.tag-rose {
-    background: var(--c-rose);
+  .content-section {
+    margin-bottom: 5rem;
+    padding-top: 2.5rem;
+    border-top: 1px solid #eef0f4;
   }
-  .act-title {
-    font-size: 1.55rem;
+  .section-heading {
+    font-size: clamp(1.85rem, 3.6vw, 2.55rem);
     font-weight: 900;
     color: var(--c-night);
-    margin: 0 0 0.45rem;
     letter-spacing: -0.02em;
+    margin: 0 0 0.8rem;
+    line-height: 1.15;
   }
-  .act-sub {
-    font-size: 1rem;
+  .section-description {
+    font-size: 1.06rem;
     color: var(--c-slate);
-    line-height: 1.6;
-    margin: 0;
-    max-width: 58rem;
+    line-height: 1.65;
+    max-width: 50rem;
+    margin-bottom: 1.85rem;
   }
-  .act-sub code {
-    font-family: var(--font-mono);
-    color: var(--c-burgundy);
-    font-weight: 700;
-    background: #fff0f3;
-    padding: 0.1rem 0.35rem;
-    border-radius: 2px;
-  }
+  .section-description strong { color: var(--c-night); }
 
-  .dialogue-timeline {
-    padding: 1.75rem 2rem;
-    display: flex;
-    flex-direction: column;
-    gap: 1.25rem;
-  }
-  @media (max-width: 720px) {
-    .act-banner, .dialogue-timeline { padding: 1.25rem; }
-  }
-  .turn-card {
-    background: #ffffff;
-    border: 1.5px solid var(--c-border);
-    border-left: 4px solid var(--c-slate);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-  .turn-engrams { border-left-color: var(--c-burgundy); }
-  .turn-agent   { border-left-color: var(--c-rose); }
-  .turn-human   { border-left-color: var(--c-night); }
-
-  .turn-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.75rem 1.25rem;
-    background: var(--c-surface-subtle);
-    border-bottom: 1px solid var(--c-border);
-  }
-  .turn-actor {
-    font-family: var(--font-mono);
-    font-size: 0.76rem;
-    font-weight: 900;
-    letter-spacing: 0.06em;
-  }
-  .actor-engrams { color: var(--c-burgundy); }
-  .actor-agent   { color: var(--c-rose); }
-  .actor-human   { color: var(--c-night); }
-
-  .turn-cmd {
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
-    color: var(--c-slate);
-    font-weight: 700;
-  }
-  .turn-reply {
-    font-family: var(--font-mono);
-    font-size: 0.85rem;
-    font-weight: 800;
-    color: var(--c-burgundy);
-    background: #fff0f3;
-    border: 1px solid var(--c-rose);
-    padding: 0.15rem 0.6rem;
-    border-radius: 2px;
-  }
-  .turn-body {
-    padding: 1.15rem 1.25rem;
-  }
-  .turn-note {
-    margin: 0 0 0.85rem;
-    font-size: 0.95rem;
-    color: var(--c-slate);
-    line-height: 1.55;
-  }
-  .turn-note code {
-    font-family: var(--font-mono);
-    color: var(--c-burgundy);
-    font-weight: 700;
-  }
-  .turn-code {
-    margin: 0;
-    padding: 1rem 1.15rem;
-    background: #fff8f9;
-    border: 1px solid var(--c-rose-pale);
-    border-radius: 2px;
-    overflow-x: auto;
-  }
-  .turn-code code {
-    font-family: var(--font-mono);
-    font-size: 0.82rem;
-    color: var(--c-night);
-    line-height: 1.55;
-  }
-
-  .agent-chat-bubble {
-    background: #fffbfa;
-    border: 1px solid var(--c-rose-pale);
-    border-left: 3px solid var(--c-rose);
-    padding: 1.1rem 1.25rem;
-    border-radius: 2px;
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-  }
-  .chat-proposal-title {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    padding-bottom: 0.45rem;
-    border-bottom: 1px dashed var(--c-border);
-  }
-  .chat-proposal-title code {
-    font-family: var(--font-mono);
-    color: var(--c-burgundy);
-    font-weight: 800;
-  }
-  .chat-badge {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: var(--c-slate);
-    background: #ffffff;
-    border: 1px solid var(--c-border);
-    padding: 0.1rem 0.5rem;
-    border-radius: 2px;
-  }
-  .chat-row {
+  /* ── 3-CARD CONTRAST MATRIX ── */
+  .runtime-matrix {
     display: grid;
-    grid-template-columns: 110px 1fr;
-    gap: 0.75rem;
-    align-items: baseline;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.15rem;
+    margin-bottom: 2.25rem;
   }
-  @media (max-width: 600px) {
-    .chat-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  @media (max-width: 860px) {
+    .runtime-matrix { grid-template-columns: 1fr; }
   }
-  .chat-k {
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
-    font-weight: 800;
-    color: var(--c-burgundy);
-    letter-spacing: 0.05em;
+  .matrix-card {
+    background: #f8f9fb;
+    border: 1px solid #e2e5ec;
+    padding: 1.35rem 1.4rem;
+    border-radius: 6px;
   }
-  .chat-row p {
-    margin: 0;
-    font-size: 0.92rem;
-    color: var(--c-night);
-    line-height: 1.5;
+  .matrix-featured {
+    border: 1.5px solid var(--c-burgundy);
+    background: #ffffff;
+    box-shadow: 0 8px 24px rgba(137, 2, 62, 0.08);
   }
-  .chat-row code, .agent-chat-bubble code {
-    font-family: var(--font-mono);
-    font-size: 0.86em;
-    color: var(--c-burgundy);
-    font-weight: 700;
-  }
-  .chat-question {
-    margin-top: 0.25rem;
-    padding-top: 0.5rem;
-    border-top: 1px dashed var(--c-border);
-    font-family: var(--font-mono);
-    font-size: 0.84rem;
-    font-weight: 800;
-    color: var(--c-burgundy);
-  }
-  .guidance-outcomes {
-    margin: 0;
-    padding-left: 1.25rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-    font-size: 0.92rem;
-    color: var(--c-night);
-    line-height: 1.55;
-  }
-  .token-payoff-bar {
-    margin-top: 1rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    flex-wrap: wrap;
-    background: #fff0f3;
-    border: 1.5px solid var(--c-rose);
-    padding: 0.85rem 1.25rem;
-    border-radius: 2px;
-  }
-  .payoff-stat {
-    display: flex;
-    flex-direction: column;
-    gap: 0.1rem;
-  }
-  .ps-label {
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--c-slate);
-  }
-  .ps-val {
-    font-family: var(--font-mono);
-    font-size: 0.88rem;
-    font-weight: 700;
-    color: var(--c-night);
-  }
-  .payoff-win .ps-label, .payoff-win .ps-val {
-    color: var(--c-burgundy);
-    font-weight: 900;
-  }
-  .payoff-arrow {
-    font-family: var(--font-mono);
-    font-size: 1.2rem;
-    font-weight: 900;
-    color: var(--c-rose);
-  }
+  .matrix-card h3 { font-size: 1.08rem; font-weight: 800; color: var(--c-night); margin: 0 0 0.25rem; }
+  .matrix-flaw { font-family: var(--font-mono); font-size: 0.78rem; color: var(--c-slate); margin-bottom: 0.65rem; font-weight: 700; }
+  .text-burgundy { color: var(--c-burgundy); }
+  .matrix-card p { font-size: 0.9rem; color: var(--c-slate); line-height: 1.55; margin: 0; }
 
-  /* ── 3. ISOMETRIC EXPLODED PYRAMID (FULL VERTICAL ALIGNMENT & RELATIVE CONTAINER) ── */
+  /* ── 3D ISOMETRIC PYRAMID ── */
   .pyramid-showcase {
     position: relative;
     display: grid;
-    grid-template-columns: 1.25fr 1fr;
-    gap: 3.5rem;
-    align-items: stretch;
-    background: var(--c-surface-subtle);
-    border: 2px solid var(--c-border);
-    border-radius: 2px;
-    padding: 2.5rem 2rem;
-    margin-bottom: 3.5rem;
+    grid-template-columns: 1fr 1.08fr;
+    gap: 2.2rem;
+    align-items: center;
+    background: #f8f9fb;
+    border: 1.5px solid #e2e5ec;
+    border-radius: 6px;
+    padding: 1.75rem;
   }
   @media (max-width: 960px) {
-    .pyramid-showcase { grid-template-columns: 1fr; gap: 2rem; padding: 1.5rem; }
+    .pyramid-showcase { grid-template-columns: 1fr; padding: 1.25rem; }
+    .pyramid-overlay-lines { display: none; }
   }
-
-  /* Full-span Overlay SVG for dynamic pixel-accurate leader lines */
   .pyramid-overlay-lines {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     pointer-events: none;
-    z-index: 10;
-    overflow: visible;
+    z-index: 4;
   }
-
   .leader-line {
-    stroke: var(--c-burgundy);
-    stroke-width: 2px;
     fill: none;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    transition: stroke 0.2s, stroke-width 0.2s, filter 0.2s;
+    stroke: var(--c-rose-pale);
+    stroke-width: 2;
+    transition: stroke 0.2s, stroke-width 0.2s;
   }
   .leader-line.is-active {
-    stroke: var(--c-rose);
-    stroke-width: 3.5px;
-    filter: drop-shadow(0 0 5px rgba(234, 99, 140, 0.6));
+    stroke: var(--c-burgundy);
+    stroke-width: 2.8;
   }
   .leader-dot {
-    fill: var(--c-burgundy);
-    transition: fill 0.2s, r 0.2s;
+    fill: var(--c-rose);
+    transition: fill 0.2s;
   }
   .leader-dot.is-active {
-    fill: var(--c-rose);
-    r: 6.5;
-  }
-
-  .pyramid-visual-col {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    position: relative;
-    height: 100%;
+    fill: var(--c-burgundy);
   }
   .isometric-pyramid-svg {
     width: 100%;
-    max-width: 620px;
-    height: 100%;
-    min-height: 520px;
-    overflow: visible;
+    max-width: 500px;
+    height: auto;
+    margin: 0 auto;
+    display: block;
   }
-
-  /* SVG Tier Interactive States */
   .svg-tier-group {
     cursor: pointer;
-    transition: transform 0.25s var(--ease-out, ease-out), opacity 0.25s;
+    outline: none;
+    transition: transform 0.22s ease;
   }
-  .svg-tier-group:hover, .svg-tier-group.is-hovered {
-    transform: translateY(-8px);
+  .svg-tier-group:hover,
+  .svg-tier-group.is-hovered {
+    transform: translateY(-5px);
   }
-  .tier-3-group:hover, .tier-3-group.is-hovered {
-    transform: translateY(-12px);
-  }
-  .tier-2-group:hover, .tier-2-group.is-hovered {
-    transform: translateY(-8px);
-  }
-  .tier-1-group:hover, .tier-1-group.is-hovered {
-    transform: translateY(-4px);
-  }
-
-  /* Right-hand Stack Cards */
   .pyramid-stack-col {
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    gap: 1.25rem;
+    gap: 1rem;
     position: relative;
     z-index: 5;
-    height: 100%;
   }
-
   .stack-tier-card {
     background: #ffffff;
-    border: 1.5px solid var(--c-border);
-    border-radius: 2px;
-    padding: 1.1rem 1.4rem;
-    transition: all 0.2s;
+    border: 1px solid #e2e5ec;
+    border-radius: 5px;
+    padding: 1.1rem 1.2rem;
     cursor: pointer;
-    box-shadow: 0 2px 8px rgba(27, 32, 33, 0.04);
+    transition: border-color 0.18s, box-shadow 0.18s;
   }
-  .stack-tier-card:hover, .stack-tier-card.is-active {
-    border-color: var(--c-burgundy);
-    box-shadow: 0 6px 18px rgba(137, 2, 62, 0.12);
+  .stack-tier-card.is-active {
+    border: 1.5px solid var(--c-burgundy);
+    box-shadow: 0 6px 20px rgba(137, 2, 62, 0.09);
   }
-  .card-tier-3.is-active {
-    border: 2px solid var(--c-burgundy);
-    background: #fffbfa;
-  }
-  .card-tier-2.is-active {
-    border: 2px solid var(--c-rose);
-  }
-  .card-tier-1.is-active {
-    border: 2px solid var(--c-slate);
-  }
-
   .st-head {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 0.4rem;
+    gap: 0.5rem;
     flex-wrap: wrap;
-    gap: 0.3rem;
+    margin-bottom: 0.45rem;
   }
-  .st-card-heading {
-    font-size: 0.95rem;
-    font-weight: 900;
-    color: var(--c-night);
-    margin: 0;
-    letter-spacing: -0.01em;
-  }
-  .st-status {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    color: var(--c-slate);
-    font-weight: 700;
-  }
-  .st-title {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 0.5rem;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-  }
-  .st-title code {
-    font-family: var(--font-mono);
-    font-size: 0.9rem;
-    font-weight: 900;
-    color: var(--c-night);
-  }
-  .st-telemetry {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    color: var(--c-rose);
-    font-weight: 700;
-  }
-
+  .st-card-heading { font-size: 0.98rem; font-weight: 900; margin: 0; color: var(--c-night); }
+  .st-status { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--c-slate); }
+  .st-title { margin-bottom: 0.6rem; }
+  .st-title code { font-size: 0.9rem; font-weight: 900; color: var(--c-burgundy); }
   .st-content { display: flex; flex-direction: column; gap: 0.5rem; }
   .st-field { display: flex; flex-direction: column; gap: 0.15rem; }
-  .st-k { font-family: var(--font-mono); font-size: 0.68rem; font-weight: 800; color: var(--c-burgundy); }
-  .st-v { font-size: 0.85rem; color: var(--c-night); margin: 0; line-height: 1.45; }
+  .st-k { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 800; color: var(--c-burgundy); }
+  .st-v { margin: 0; font-size: 0.85rem; color: var(--c-night); line-height: 1.45; }
   .directive-box {
-    font-family: var(--font-mono) !important;
-    font-size: 0.8rem !important;
-    background: #fff4f6;
+    background: #fff8f9;
     border-left: 3px solid var(--c-burgundy);
-    padding: 0.5rem 0.75rem;
-    color: var(--c-burgundy) !important;
-    font-weight: 600;
-    line-height: 1.5;
+    padding: 0.5rem 0.7rem;
+    font-size: 0.83rem;
   }
-
-  /* Chips and Anchors */
   .st-chips-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.4rem;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.5rem;
   }
-  @media (max-width: 600px) { .st-chips-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 580px) {
+    .st-chips-grid { grid-template-columns: 1fr; }
+  }
   .st-chip {
     background: var(--c-surface-subtle);
     border: 1px solid var(--c-border);
-    padding: 0.35rem 0.6rem;
+    padding: 0.5rem 0.65rem;
     border-radius: 2px;
     display: flex;
     flex-direction: column;
     gap: 0.1rem;
   }
-  .chip-k { font-family: var(--font-mono); font-size: 0.68rem; font-weight: 800; color: var(--c-burgundy); }
-  .chip-v { font-size: 0.76rem; color: var(--c-night); font-weight: 600; }
-  .chip-tool { border-color: var(--c-rose); background: #fffbfa; }
-  .chip-tool .chip-k { color: var(--c-rose); }
-
-  .st-anchors-list { display: flex; flex-direction: column; gap: 0.35rem; }
+  .chip-k { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 800; color: var(--c-burgundy); }
+  .chip-v { font-size: 0.78rem; color: var(--c-night); }
+  .st-anchors-list { display: flex; flex-direction: column; gap: 0.4rem; }
   .st-anchor {
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.8rem;
     background: var(--c-surface-subtle);
     border: 1px solid var(--c-border);
-    padding: 0.35rem 0.65rem;
+    padding: 0.4rem 0.65rem;
     border-radius: 2px;
-    font-size: 0.8rem;
-    flex-wrap: wrap;
   }
-  .anchor-glyph { font-size: 0.8rem; }
-  .st-anchor code { font-family: var(--font-mono); font-weight: 700; color: var(--c-night); }
-  .anchor-meta { font-family: var(--font-mono); font-size: 0.68rem; color: var(--c-slate); margin-left: auto; }
-  @media (max-width: 600px) { .anchor-meta { margin-left: 0; width: 100%; } }
+  .anchor-glyph { color: var(--c-burgundy); font-weight: 900; }
+  .anchor-meta { margin-left: auto; font-family: var(--font-mono); font-size: 0.7rem; color: var(--c-slate); }
 
-  /* Specimen Card (Strategic Planning) */
-  .specimen-card {
-    background: var(--c-white);
-    border: 2px solid var(--c-border);
-    border-radius: 2px;
-    box-shadow: 0 8px 24px rgba(27, 32, 33, 0.06);
+  /* ── 4. STATIC 4-STEP WORKFLOW LIST ── */
+  .wf-static-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 1.5rem;
   }
-  .sc-header {
+  @media (max-width: 820px) {
+    .wf-static-list { grid-template-columns: 1fr; }
+  }
+  .wf-step-card {
+    background: #ffffff;
+    border: 1px solid #e2e5ec;
+    border-radius: 6px;
+    padding: 1.5rem 1.6rem;
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 1rem 1.5rem;
-    background: var(--c-surface-subtle);
-    border-bottom: 1px solid var(--c-border);
-    flex-wrap: wrap;
-    gap: 0.5rem;
+    flex-direction: column;
+    gap: 0.6rem;
   }
-  .sc-title { display: flex; align-items: center; gap: 0.6rem; }
-  .sc-badge {
+  .wfd-badge {
+    display: inline-block;
+    width: fit-content;
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     font-weight: 800;
     background: var(--c-burgundy);
     color: #ffffff;
-    padding: 0.15rem 0.5rem;
-    border-radius: 2px;
+    padding: 0.18rem 0.55rem;
+    border-radius: 3px;
   }
-  .sc-badge.badge-rose { background: var(--c-rose); }
-  .sc-title code { font-family: var(--font-mono); font-size: 1.05rem; font-weight: 800; color: var(--c-night); }
-  .sc-meta-group { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
-  .sc-status { font-family: var(--font-mono); font-size: 0.8rem; color: var(--c-burgundy); font-weight: 800; }
-  .sc-centroid { font-family: var(--font-mono); font-size: 0.75rem; color: var(--c-slate); font-weight: 600; }
-
-  .sc-content { padding: 2rem; display: flex; flex-direction: column; gap: 1.5rem; }
-  .sc-row { display: grid; grid-template-columns: 180px 1fr; gap: 1.25rem; align-items: baseline; }
-  @media (max-width: 720px) { .sc-row { grid-template-columns: 1fr; gap: 0.4rem; } }
-  .sc-k { font-family: var(--font-mono); font-size: 0.78rem; font-weight: 800; color: var(--c-burgundy); letter-spacing: 0.05em; }
-  .sc-v strong { display: block; font-size: 0.88rem; color: var(--c-slate); margin-bottom: 0.25rem; font-family: var(--font-mono); }
-  .sc-v p { margin: 0; font-size: 1.02rem; color: var(--c-night); line-height: 1.6; }
-  .sc-v code { font-family: var(--font-mono); color: var(--c-burgundy); font-size: 0.9em; background: #fff0f2; padding: 0.1rem 0.35rem; border-radius: 2px; }
-  .rule-box {
-    font-family: var(--font-mono) !important;
-    font-size: 0.94rem !important;
-    background: #fff8f9;
-    border: 1px solid var(--c-rose-pale);
-    border-left: 3px solid var(--c-burgundy);
-    padding: 0.9rem 1.2rem;
-    border-radius: 2px;
-    color: var(--c-burgundy) !important;
-    line-height: 1.6;
-    font-weight: 600;
-  }
-  .rule-box.warm { background: #fffbfa; border-color: #ffd9da; border-left: 3px solid var(--c-rose); color: #63052e !important; }
-  .sc-members { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.4rem; }
-  .m-pill {
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
-    padding: 0.35rem 0.75rem;
-    background: var(--c-surface-subtle);
-    border: 1px solid var(--c-border);
-    color: var(--c-slate);
-    border-radius: 2px;
-    font-weight: 600;
-  }
-  .m-pill.anchor { color: var(--c-burgundy); border-color: var(--c-rose); background: #fff0f3; }
-
-  .contrast-callout {
-    margin-top: 2.5rem;
-    background: var(--c-surface-subtle);
-    border: 2px solid var(--c-rose-pale);
-    border-left: 4px solid var(--c-burgundy);
-    padding: 1.8rem 2rem;
-    border-radius: 2px;
-  }
-  .contrast-callout h3 { font-size: 1.2rem; font-weight: 800; color: var(--c-night); margin: 0 0 0.6rem; }
-  .contrast-callout p { font-size: 1rem; color: var(--c-slate); line-height: 1.65; margin: 0; }
-  .contrast-callout code { font-family: var(--font-mono); color: var(--c-burgundy); font-size: 0.92em; font-weight: 700; }
-
-  /* ── 4. HOW IT LEARNS: SPACIOUS 2-COLUMN SIZING ── */
-  .loop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
-  @media (max-width: 760px) { .loop-grid { grid-template-columns: 1fr; } }
-  .loop-card {
-    background: var(--c-white);
-    border: 1.5px solid var(--c-border);
-    border-radius: 2px;
-    padding: 2rem;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    box-shadow: 0 4px 12px rgba(27, 32, 33, 0.04);
-  }
-  .lc-featured { border: 2px solid var(--c-burgundy); background: #fffbfc; }
-  .loop-card h3 { font-size: 1.35rem; font-weight: 900; color: var(--c-night); margin: 0 0 0.75rem; }
-  .loop-card p { font-size: 1rem; color: var(--c-slate); line-height: 1.65; margin: 0 0 1.5rem; flex: 1; }
-
-  .lc-code {
-    background: #fff8f9;
-    border: 1px solid var(--c-border);
-    border-left: 3px solid var(--c-burgundy);
-    border-radius: 2px;
-    padding: 0.85rem 1.1rem;
+  .wfd-heading { font-size: 1.28rem; font-weight: 900; margin: 0.15rem 0 0; color: var(--c-night); }
+  .wfd-summary { font-size: 0.95rem; color: var(--c-slate); line-height: 1.6; margin: 0; }
+  .wfd-outcome {
     margin-top: auto;
-    overflow-x: auto;
+    background: #fff8f9;
+    border-left: 3px solid var(--c-burgundy);
+    padding: 0.65rem 0.85rem;
+    font-size: 0.86rem;
+    color: var(--c-night);
+    line-height: 1.5;
   }
-  .lc-code code {
-    font-family: var(--font-mono); font-size: 0.88rem; color: var(--c-burgundy); font-weight: 700; white-space: nowrap;
-  }
-
-  /* ── 5. THREE COMMANDS (STACK) ── */
-  .cmd-stack { display: flex; flex-direction: column; gap: 1.5rem; }
-  .cmd-box {
-    background: var(--c-white);
-    border: 1.5px solid var(--c-border);
-    border-radius: 2px;
-    overflow: hidden;
-    box-shadow: 0 4px 12px rgba(27, 32, 33, 0.04);
-  }
-  .cb-chrome {
-    padding: 0.85rem 1.25rem;
-    background: var(--c-surface-subtle);
-    border-bottom: 1px solid var(--c-border);
+  /* ── 5. PRODUCTION ATLAS BANNER ── */
+  .atlas-proof-banner {
+    margin-top: 2.5rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    font-family: var(--font-mono);
-    font-size: 0.85rem;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+    padding: 1.75rem 0;
+    border-top: 1px solid #eef0f4;
   }
-  .cb-cmd { color: var(--c-night); font-weight: 800; }
-  .cb-body {
-    padding: 1.25rem 1.4rem;
-    margin: 0;
-    background: #fff8f9;
-    border: none;
-    overflow-x: auto;
-  }
-  .cb-body code {
-    font-family: var(--font-mono);
-    font-size: 0.88rem;
-    color: var(--c-night) !important; /* #1b2021 - Deep Night Charcoal from palette */
-    line-height: 1.65;
-    font-weight: 500;
-  }
+  .apb-copy { max-width: 48rem; }
+  .apb-copy h3 { font-size: 1.22rem; font-weight: 900; margin: 0.15rem 0 0.4rem; color: var(--c-night); }
+  .apb-copy p { margin: 0; font-size: 0.92rem; color: var(--c-slate); line-height: 1.55; }
 
-  /* ── 6. INSTALL ── */
-  .install-section { margin-top: 5rem; margin-bottom: 2rem; }
+  /* ── 6. INSTALL SECTION ── */
+  .install-section {
+    padding: 3rem 0 2rem;
+    border-top: 1px solid #eef0f4;
+  }
   .install-box {
-    background: var(--c-surface-subtle);
-    border: 2px solid var(--c-rose-pale);
-    border-radius: 2px;
-    padding: 3.5rem 2rem;
+    padding: 1rem 0;
     text-align: center;
   }
-  .install-box h2 { font-size: clamp(1.8rem, 3.8vw, 2.6rem); font-weight: 900; color: var(--c-night); margin: 0 0 0.6rem; letter-spacing: -0.02em; }
-  .install-box p { color: var(--c-slate); font-size: 1.1rem; margin: 0 0 2rem; }
-  .install-code {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.85rem;
-    background: #ffffff;
-    border: 2px solid var(--c-rose);
-    padding: 0.9rem 1.5rem;
-    font-family: var(--font-mono);
-    font-size: 0.95rem;
-    color: var(--c-burgundy);
-    margin-bottom: 2.2rem;
-    flex-wrap: wrap;
+  .install-box p { font-size: 0.98rem; color: var(--c-slate); margin: 0 0 1.2rem; }
+  .install-actions {
+    display: flex;
     justify-content: center;
-    border-radius: 2px;
-    font-weight: 800;
-    box-shadow: 0 4px 14px rgba(234, 99, 140, 0.15);
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    margin-top: 1.25rem;
   }
-  .install-code .sep { color: var(--c-slate); font-size: 0.75rem; text-transform: uppercase; font-weight: 600; }
-  .install-actions { display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap; }
 
   /* ── FOOTER ── */
   .bottom-footer {
-    border-top: 1px solid var(--c-border);
+    border-top: 1.5px solid var(--c-border);
+    padding: 1.5rem;
     background: #ffffff;
-    padding: 2.2rem 1.5rem;
   }
   .footer-wrap {
     max-width: 76rem;
@@ -1729,12 +876,11 @@ const canonicalURL = new URL(Astro.url.pathname, Astro.site);
     align-items: center;
     flex-wrap: wrap;
     gap: 1rem;
-    font-family: var(--font-mono);
     font-size: 0.82rem;
     color: var(--c-slate);
   }
-  .footer-brand { font-weight: 800; color: var(--c-night); }
-  .footer-links { display: flex; gap: 1.5rem; }
-  .footer-links a { color: var(--c-slate); text-decoration: none; font-weight: 600; }
+  .footer-brand { font-family: var(--font-mono); font-weight: 700; color: var(--c-night); }
+  .footer-links { display: flex; gap: 1.25rem; flex-wrap: wrap; }
+  .footer-links a { font-family: var(--font-mono); color: var(--c-slate); text-decoration: none; font-weight: 600; }
   .footer-links a:hover { color: var(--c-burgundy); }
 </style>

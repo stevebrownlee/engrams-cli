@@ -1,0 +1,189 @@
+---
+export interface Props {
+  compact?: boolean;
+}
+
+const { compact = false } = Astro.props;
+
+const methods = [
+  {
+    id: 'curl',
+    label: 'macOS & Linux (1-Line Binary)',
+    cmd: 'curl -fsSL https://engrams.sh/install | bash',
+  },
+  {
+    id: 'brew',
+    label: 'Homebrew',
+    cmd: 'brew tap stevebrownlee/engrams https://github.com/stevebrownlee/engrams-cli && brew install stevebrownlee/engrams/engrams',
+  },
+  {
+    id: 'cargo',
+    label: 'Cargo (From Source)',
+    cmd: 'cargo install --git https://github.com/stevebrownlee/engrams-cli.git',
+  },
+];
+---
+
+<div class={`install-snippet ${compact ? 'is-compact' : ''}`} data-install-snippet>
+  <div class="is-tabs" role="tablist" aria-label="Installation method">
+    {methods.map((m, idx) => (
+      <button
+        type="button"
+        role="tab"
+        aria-selected={idx === 0 ? 'true' : 'false'}
+        class={`is-tab ${idx === 0 ? 'is-active' : ''}`}
+        data-install-tab={m.id}
+        data-install-cmd={m.cmd}
+      >
+        {m.label}
+      </button>
+    ))}
+  </div>
+
+  <div class="is-code-row">
+    <code class="is-cmd" data-install-display>{methods[0].cmd}</code>
+    <button type="button" class="is-copy-btn" data-install-copy aria-label="Copy install command">
+      Copy
+    </button>
+  </div>
+</div>
+
+<script>
+  function initInstallSnippets() {
+    document.querySelectorAll<HTMLElement>('[data-install-snippet]').forEach((root) => {
+      if (root.dataset.bound === '1') return;
+      root.dataset.bound = '1';
+
+      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-install-tab]'));
+      const display = root.querySelector<HTMLElement>('[data-install-display]');
+      const copyBtn = root.querySelector<HTMLButtonElement>('[data-install-copy]');
+
+      tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          tabs.forEach((t) => {
+            const on = t === tab;
+            t.classList.toggle('is-active', on);
+            t.setAttribute('aria-selected', String(on));
+          });
+          if (display && tab.dataset.installCmd) {
+            display.textContent = tab.dataset.installCmd;
+          }
+          if (copyBtn) copyBtn.textContent = 'Copy';
+        });
+      });
+
+      copyBtn?.addEventListener('click', async () => {
+        const txt = display?.textContent || '';
+        if (!txt) return;
+        try {
+          await navigator.clipboard.writeText(txt);
+          copyBtn.textContent = 'Copied ✓';
+          setTimeout(() => {
+            copyBtn.textContent = 'Copy';
+          }, 1800);
+        } catch {
+          copyBtn.textContent = 'Select & Copy';
+        }
+      });
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initInstallSnippets);
+  } else {
+    initInstallSnippets();
+  }
+</script>
+
+<style>
+  .install-snippet {
+    background: #ffffff;
+    border: 1.5px solid var(--color-border, #ffd9da);
+    border-radius: 2px;
+    overflow: hidden;
+    text-align: left;
+    max-width: 50rem;
+    margin: 1.25rem auto;
+    box-shadow: 0 4px 16px rgba(27, 32, 33, 0.05);
+  }
+
+  .install-snippet.is-compact {
+    margin: 0.75rem 0 1.25rem;
+  }
+
+  .is-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0.45rem 0.6rem;
+    background: #fff8f8;
+    border-bottom: 1px solid var(--color-border, #ffd9da);
+  }
+
+  .is-tab {
+    appearance: none;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    padding: 0.32rem 0.68rem;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    background: transparent;
+    color: var(--color-slate, #30343f);
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .is-tab:hover {
+    color: var(--color-burgundy, #89023e);
+    background: #fff0f3;
+  }
+
+  .is-tab.is-active {
+    background: var(--color-burgundy, #89023e);
+    border-color: var(--color-burgundy, #89023e);
+    color: #ffffff;
+  }
+
+  .is-code-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+    background: #1b2021;
+    color: #ffffff;
+  }
+
+  .is-cmd {
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #ffd9da;
+    background: transparent;
+    border: none;
+    padding: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    flex: 1;
+  }
+
+  .is-copy-btn {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 800;
+    padding: 0.35rem 0.75rem;
+    background: #30343f;
+    color: #ffffff;
+    border: 1px solid #5c6274;
+    border-radius: 2px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+
+  .is-copy-btn:hover {
+    background: var(--color-burgundy, #89023e);
+    border-color: var(--color-rose, #ea638c);
+  }
+</style>

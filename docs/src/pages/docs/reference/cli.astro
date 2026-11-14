@@ -12,12 +12,15 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
   <h2>Global Options</h2>
   <table>
     <thead><tr><th>Option</th><th>Default</th><th>Description</th></tr></thead>
+    <tbody>
       <tr><td><code>--db &lt;PATH&gt;</code></td><td>Auto-detected</td><td>Direct path to the SQLite <code>.db</code> file.</td></tr>
       <tr><td><code>--workspace &lt;PATH&gt;</code></td><td>Closest workspace root</td><td>Directory to treat as the workspace root.</td></tr>
       <tr><td><code>--compact</code></td><td>false</td><td>Output compact JSON on a single line with nulls stripped.</td></tr>
       <tr><td><code>--fields &lt;FIELDS&gt;</code></td><td>-</td><td>Comma-separated list of fields to retain in output.</td></tr>
       <tr><td><code>-h, --help</code></td><td>-</td><td>Print help and usage information.</td></tr>
       <tr><td><code>-V, --version</code></td><td>-</td><td>Print the version number.</td></tr>
+    </tbody>
+  </table>
 
   <h2>Commands</h2>
 
@@ -344,6 +347,8 @@ engrams schema show <SCHEMA_ID_OR_NAME>`}</code></pre>
     <li><code>NO_UPDATE_CHECK</code></li>
     <li><code>CI</code></li>
   </ul>
+</DocsLayout>
+
 <style>
   .lead { font-size: 1.125rem; color: var(--color-text-muted); line-height: 1.75; margin-bottom: 1.75rem; }
   

@@ -1,0 +1,1060 @@
+---
+import "../styles/global.css";
+import atlasData from "../../public/data/atlas-data.json";
+import SuperclusterMap from "../components/viz/SuperclusterMap.astro";
+import SchemaPlumes from "../components/viz/SchemaPlumes.astro";
+import PivotGuardrailRadar from "../components/viz/PivotGuardrailRadar.astro";
+
+const { counts, specimens } = atlasData;
+const first = specimens[0];
+const canonicalURL = new URL(Astro.url.pathname, Astro.site);
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Explore real active playbooks (Schemas), enforceable standards, anti-pattern detectors, and codebase domain maps in the Engrams Knowledge Atlas."
+    />
+    <link rel="canonical" href={canonicalURL} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Knowledge Atlas — Engrams Project Memory Explorer</title>
+  </head>
+  <body class="atlas-body">
+    <!-- Top Atlas Bar -->
+    <header class="atlas-topbar">
+      <div class="atb-left">
+        <a href="/" class="atb-brand">
+          <span class="glyph">⬡</span>
+          <span class="name">ENGRAMS</span>
+          <span class="divider">/</span>
+          <span class="sub">Knowledge Atlas</span>
+        </a>
+      </div>
+
+      <div class="atb-search-wrap">
+        <input
+          type="search"
+          id="atlasSearchInput"
+          class="atb-search"
+          placeholder="Filter playbooks, standards, domains, or tags… (press /)"
+          aria-label="Search specimens"
+        />
+      </div>
+
+      <nav class="atb-nav" aria-label="Atlas navigation">
+        <a href="#explorer">1 · Specimens ({counts.totalSpecimens})</a>
+        <a href="#macro-map">2 · 7-Domain Map</a>
+        <a href="#cluster-shapes">3 · Cluster Shapes</a>
+        <a href="#standards-grid">4 · 50 Standards</a>
+        <button type="button" class="atb-random-btn" id="atlasRandomBtn" title="Jump to random specimen">
+          ⚄ Random
+        </button>
+        <a href="/">← Overview</a>
+        <a href="/docs/quick-start" class="atb-cta">Quick Start →</a>
+      </nav>
+    </header>
+
+    <!-- PART 1: SPLIT-PANE SPECIMEN EXPLORER -->
+    <div class="atlas-shell" id="explorer">
+      <!-- Left Rail: Filterable Specimen Index -->
+      <aside class="atlas-rail" aria-label="Specimen List">
+        <div class="rail-controls">
+          <div class="rail-count-row">
+            <strong>Specimens</strong>
+            <span id="railShownCount">{counts.totalSpecimens} of {counts.totalSpecimens}</span>
+          </div>
+
+          <div class="rail-filters" role="group" aria-label="Filter by Specimen Type">
+            <button type="button" class="rf-btn is-active" data-kfilter="all">All ({counts.totalSpecimens})</button>
+            <button type="button" class="rf-btn" data-kfilter="schema">Playbooks ({counts.schemas})</button>
+            <button type="button" class="rf-btn" data-kfilter="pattern">Standards ({counts.patterns})</button>
+            <button type="button" class="rf-btn" data-kfilter="cluster">Clusters ({counts.clusters})</button>
+          </div>
+        </div>
+
+        <div class="rail-list" id="atlasRailList">
+          {specimens.map((sp, idx) => {
+            const glyph =
+              sp.kind === 'schema'
+                ? '⬡'
+                : sp.kind === 'anti-pattern'
+                  ? '⚑'
+                  : sp.kind === 'pattern'
+                    ? '◆'
+                    : '◎';
+            return (
+              <button
+                type="button"
+                class={`rail-item ${idx === 0 ? 'is-selected' : ''}`}
+                data-uid={sp.uid}
+                data-kind={sp.kind}
+                data-search={`${sp.title} ${sp.domain} ${sp.statement} ${sp.scope.tags.join(' ')} ${sp.sourceRepo}`.toLowerCase()}
+              >
+                <div class="ri-top">
+                  <span class={`ri-glyph kind-${sp.kind}`}>{glyph}</span>
+                  <code class="ri-title" title={sp.title}>{sp.title}</code>
+                </div>
+                <span class="ri-domain">{sp.domain}</span>
+                <p class="ri-snip">{sp.statement}</p>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+      <!-- Main Specimen Stage -->
+      <main class="atlas-main" id="atlasMainStage">
+        <div class="atlas-stage-inner">
+          <!-- Clear Newcomer Orientation Banner + Icon Legend -->
+          <div class="atlas-intro">
+            <div class="ai-top-row">
+              <div>
+                <span class="ai-kicker">EMPIRICAL SPECIMEN EXPLORER</span>
+                <h1>Engrams Knowledge Atlas</h1>
+              </div>
+              <a href="#macro-map" class="ai-jump-link">Jump to 1,503-Node Domain Map ↓</a>
+            </div>
+            <p>
+              Inspect real <strong>Playbooks (Schemas)</strong>, <strong>Codebase Standards</strong>, and{' '}
+              <strong>Detected Topic Clusters</strong> from <code>engrams-cli</code> itself and an anonymized
+              multi-tenant production monorepo (<code>meridian-mono</code>).
+            </p>
+            <div class="ai-legend-strip">
+              <span><strong>⬡ Playbook:</strong> Reusable rule bundle confirmed by a human</span>
+              <span><strong>◆ / ⚑ Standard:</strong> Regex, AST, or review guardrail</span>
+              <span><strong>◎ Cluster:</strong> Co-edited files &amp; notes grouped automatically</span>
+            </div>
+          </div>
+
+          <!-- Active Specimen Header Card -->
+          <section class="specimen-hero" aria-live="polite">
+            <div class="sh-meta-row">
+              <span class="sh-badge" id="stBadge">{first.badge}</span>
+              <span class="sh-domain" id="stDomain">{first.domain}</span>
+              <span class="sh-repo" id="stRepo">{first.sourceRepo}</span>
+            </div>
+
+            <h2 class="sh-title" id="stTitle">{first.title}</h2>
+            <p class="sh-statement" id="stStatement">{first.statement}</p>
+
+            <div class="sh-directive-box">
+              <span class="shd-k" id="stDirectiveHeading">{first.directiveHeading || '⚡ WHEN IT FIRES & WHAT TO DO'}</span>
+              <p class="shd-v" id="stDirective">{first.directive}</p>
+            </div>
+
+            <div class="sh-scope-row" id="stScopeRow">
+              {first.scope.paths.map((p) => (
+                <code class="scope-chip path-chip">⚓ {p}</code>
+              ))}
+              {first.scope.tags.map((t) => (
+                <span class="scope-chip tag-chip">#{t}</span>
+              ))}
+            </div>
+          </section>
+
+          <!-- Three Plain-Language Inspection Tabs -->
+          <div class="atlas-tabs" role="tablist" aria-label="Specimen Inspection Views">
+            <button type="button" role="tab" aria-selected="true" class="at-tab is-active" data-atab="overview">
+              <span>1 · Schematic Summary &amp; Metrics</span>
+            </button>
+
+            <button type="button" role="tab" aria-selected="false" class="at-tab" data-atab="evidence">
+              <span>2 · Source Decisions &amp; Rules</span>
+            </button>
+
+            <button type="button" role="tab" aria-selected="false" class="at-tab" data-atab="circuit">
+              <span>3 · Trigger-to-Target Flow</span>
+            </button>
+          </div>
+
+          <!-- Tab Panel 1: Labeled Relationship Schematic + Kind-Appropriate Metrics -->
+          <section class="at-panel" data-apanel="overview">
+            <div class="ov-grid">
+              <div class="ov-plume-box">
+                <div class="ov-plume-legend">
+                  <span><i class="opl-dot is-up"></i> Inputs / Notes</span>
+                  <span><i class="opl-dot is-hub"></i> Specimen Hub</span>
+                  <span><i class="opl-sq"></i> Governed Targets</span>
+                </div>
+                <svg viewBox="0 0 380 250" class="ov-plume-svg" id="stPlumeSvg" aria-label="Schematic summary of upstream inputs and governed targets">
+                  <circle cx="190" cy="125" r="92" fill="rgba(255, 217, 218, 0.16)" stroke="#ffd9da" stroke-dasharray="3 3" />
+                  <circle cx="190" cy="125" r="52" fill="none" stroke="#f0bfc4" stroke-dasharray="2 3" />
+                  <g id="stPlumeDots"></g>
+                  <circle cx="190" cy="125" r="15" fill="#89023e" stroke="#ffffff" stroke-width="2.2" />
+                  <text x="190" y="129.5" text-anchor="middle" fill="#ffffff" font-family="monospace" font-size="12" font-weight="900" id="stHubGlyph">⬡</text>
+                </svg>
+                <div class="ov-hover-readout" id="stDiagramReadout">
+                  Click or hover any pin above to inspect its full label.
+                </div>
+              </div>
+
+              <div class="ov-stats-col" id="stStatsCol">
+                {(first.displayStats || []).map((ds, i) => (
+                  <div class="ov-stat-card">
+                    <span class="osc-k" id={`stStatLbl${i}`}>{ds.label}</span>
+                    <span class="osc-v" id={`stStatVal${i}`}>{ds.value}</span>
+                    <span class="osc-sub" id={`stStatSub${i}`}>{ds.sub}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab Panel 2: Full Untruncated Evidence Notes -->
+          <section class="at-panel is-hidden" data-apanel="evidence">
+            <div class="ev-list" id="stEvidenceList">
+              {first.evidence.map((ev) => (
+                <div class="ev-card">
+                  <div class="ev-head">
+                    <code>{ev.id}</code>
+                    <span class="ev-peak-box">{ev.highlight}</span>
+                  </div>
+                  <p>{ev.text}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <!-- Tab Panel 3: Connected Flow Diagram with SVG Wires -->
+          <section class="at-panel is-hidden" data-apanel="circuit">
+            <div class="circuit-box" id="stCircuitBox">
+              <div class="cc-col">
+                <span class="cc-head">EVIDENCE &amp; TRIGGERS</span>
+                <div class="cc-items" id="stCircuitUp">
+                  {first.circuit.upstream.map((u) => (
+                    <div class="cc-pill">{u}</div>
+                  ))}
+                </div>
+              </div>
+
+              <div class="cc-mid">
+                <svg viewBox="0 0 180 180" class="cc-wires-svg" aria-hidden="true">
+                  <path d="M 2 35 C 34 35, 34 90, 52 90" class="cc-wire" />
+                  <path d="M 2 90 L 52 90" class="cc-wire" />
+                  <path d="M 2 145 C 34 145, 34 90, 52 90" class="cc-wire" />
+
+                  <path d="M 128 90 C 146 90, 146 35, 178 35" class="cc-wire" />
+                  <path d="M 128 90 L 178 90" class="cc-wire" />
+                  <path d="M 128 90 C 146 90, 146 145, 178 145" class="cc-wire" />
+                </svg>
+                <div class="cc-hub-node" id="stCircuitHub">{first.circuit.hub}</div>
+              </div>
+
+              <div class="cc-col">
+                <span class="cc-head">GOVERNED FILES &amp; DOMAINS</span>
+                <div class="cc-items" id="stCircuitDown">
+                  {first.circuit.downstream.map((d) => (
+                    <div class="cc-pill is-target"><code>{d}</code></div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- PART 2: MACRO PRODUCTION CODEBASE TOPOLOGY & 4 CLUSTER ARCHETYPES -->
+    <section class="atlas-macro-section" id="macro-map">
+      <div class="atlas-macro-inner">
+        <div class="macro-header">
+          <span class="ai-kicker">MACRO CODEBASE TOPOLOGY · 100 ACTIVE DAYS · 1,503 NODES · 3,137 LINKS</span>
+          <h2>Seven Codebase Domains, Not an Unreadable Hairball</h2>
+          <p>
+            Across 100 days of real feature development on a multi-tenant monorepo, Engrams linked{' '}
+            <strong>465 decisions</strong>, <strong>525 progress logs</strong>, <strong>50 architectural standards</strong>,{' '}
+            <strong>342 source files</strong>, and <strong>66 pull requests</strong>—organizing the 887-item connected core
+            into 7 clear domains and 106 topic clusters.
+          </p>
+        </div>
+        <SuperclusterMap />
+      </div>
+    </section>
+
+    <section class="atlas-macro-section" id="cluster-shapes">
+      <div class="atlas-macro-inner">
+        <div class="macro-header">
+          <span class="ai-kicker">PLAYBOOK EMERGENCE · FOUR REAL CLUSTER SHAPES</span>
+          <h2>How Topic Clusters Turn Into Human-Confirmed Playbooks</h2>
+          <p>
+            Not every cluster behaves the same way: some converge cleanly onto one playbook, others split into two
+            distinct concerns, fence off a documented exception, or wait as a dashed draft until you approve the wording.
+          </p>
+        </div>
+        <SchemaPlumes />
+      </div>
+    </section>
+
+    <section class="atlas-macro-section" id="standards-grid">
+      <div class="atlas-macro-inner">
+        <div class="macro-header">
+          <span class="ai-kicker">CODEBASE GUARDRAILS · 50 STANDARDS &amp; 7 ANTI-PATTERN DETECTORS</span>
+          <h2>Enforceable Standards &amp; Code Smells Across Every Domain</h2>
+          <p>
+            Filter all 50 registered standards and 7 anti-pattern smell detectors by domain below—each one surfaces
+            during <code>engrams advise</code> and code review before repetitive bugs reach your main branch.
+          </p>
+        </div>
+        <PivotGuardrailRadar showPivots={false} showPatterns={true} />
+      </div>
+    </section>
+
+    <script type="application/json" id="atlasSpecimensJson" set:html={JSON.stringify(specimens)} />
+
+    <script>
+      function initAtlas() {
+        const jsonEl = document.getElementById('atlasSpecimensJson');
+        if (!jsonEl) return;
+        const specimens = JSON.parse(jsonEl.textContent || '[]');
+
+        const searchInput = document.getElementById('atlasSearchInput') as HTMLInputElement | null;
+        const randomBtn = document.getElementById('atlasRandomBtn');
+        const railShown = document.getElementById('railShownCount');
+        const filterBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-kfilter]'));
+        const railItems = Array.from(document.querySelectorAll<HTMLButtonElement>('.rail-item'));
+        const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-atab]'));
+        const tabPanels = Array.from(document.querySelectorAll<HTMLElement>('[data-apanel]'));
+        const diagramReadout = document.getElementById('stDiagramReadout');
+
+        let activeFilter = 'all';
+
+        function shortPinLabel(raw: string) {
+          const cleaned = String(raw || '').replace(/^[⬡◆⚑◎]\s*/, '').trim();
+          if (cleaned.includes('·')) {
+            const parts = cleaned.split('·').map((s) => s.trim());
+            const lhs = parts[0];
+            if (/^(decision|pattern|custom_data):\d+/i.test(lhs)) return lhs;
+            const rhs = parts[1] || parts[0];
+            return rhs.length > 20 ? `${rhs.slice(0, 19).trimEnd()}…` : rhs;
+          }
+          if (cleaned.includes('/')) {
+            const segs = cleaned.split('/');
+            return segs[segs.length - 1] || cleaned;
+          }
+          return cleaned.length > 20 ? `${cleaned.slice(0, 19).trimEnd()}…` : cleaned;
+        }
+
+        function escHtml(str: string) {
+          return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+        }
+
+        function selectSpecimen(uid: string) {
+          const sp = specimens.find((x: any) => x.uid === uid);
+          if (!sp) return;
+
+          railItems.forEach((el) => el.classList.toggle('is-selected', el.dataset.uid === uid));
+
+          const setTxt = (id: string, val: string) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = val;
+          };
+
+          setTxt('stBadge', sp.badge);
+          setTxt('stDomain', sp.domain);
+          setTxt('stRepo', sp.sourceRepo);
+          setTxt('stTitle', sp.title);
+          setTxt('stStatement', sp.statement);
+          setTxt('stDirectiveHeading', sp.directiveHeading || '⚡ WHEN IT FIRES & WHAT TO DO');
+          setTxt('stDirective', sp.directive);
+          setTxt('stCircuitHub', sp.circuit.hub);
+
+          const glyph =
+            sp.kind === 'schema' ? '⬡' : sp.kind === 'anti-pattern' ? '⚑' : sp.kind === 'pattern' ? '◆' : '◎';
+          setTxt('stHubGlyph', glyph);
+
+          const dsList = sp.displayStats || [];
+          dsList.forEach((ds: any, idx: number) => {
+            setTxt(`stStatLbl${idx}`, ds.label);
+            setTxt(`stStatVal${idx}`, ds.value);
+            setTxt(`stStatSub${idx}`, ds.sub);
+          });
+
+          const scopeRow = document.getElementById('stScopeRow');
+          if (scopeRow) {
+            const pHtml = (sp.scope.paths || [])
+              .map((p: string) => `<code class="scope-chip path-chip">⚓ ${escHtml(p)}</code>`)
+              .join('');
+            const tHtml = (sp.scope.tags || [])
+              .map((t: string) => `<span class="scope-chip tag-chip">#${escHtml(t)}</span>`)
+              .join('');
+            scopeRow.innerHTML = pHtml + tHtml;
+          }
+
+          const plumeDots = document.getElementById('stPlumeDots');
+          if (plumeDots) {
+            const upItems: string[] = sp.circuit?.upstream || [];
+            const downItems: string[] = sp.circuit?.downstream || [];
+            const marks: string[] = [];
+
+            upItems.forEach((lbl, i) => {
+              const ang = (i / Math.max(1, upItems.length)) * Math.PI * 2 - Math.PI / 2;
+              const x = 190 + Math.cos(ang) * 52;
+              const y = 125 + Math.sin(ang) * 52;
+              const shortLbl = escHtml(shortPinLabel(lbl));
+              const fullLbl = escHtml(lbl);
+              const ly = y < 125 ? y - 9 : y + 14;
+              marks.push(
+                `<line x1="190" y1="125" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(137, 2, 62, 0.38)" stroke-width="1.5" />` +
+                `<g class="ov-pin" tabindex="0" role="button" data-full="${fullLbl}">` +
+                `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.5" fill="#ea638c" stroke="#ffffff" stroke-width="1.4" />` +
+                `<text x="${x.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" class="ov-pin-lbl">${shortLbl}</text>` +
+                `</g>`,
+              );
+            });
+
+            downItems.forEach((lbl, i) => {
+              const ang = ((i + 0.5) / Math.max(1, downItems.length)) * Math.PI * 2 - Math.PI / 2;
+              const x = 190 + Math.cos(ang) * 92;
+              const y = 125 + Math.sin(ang) * 92;
+              const shortLbl = escHtml(shortPinLabel(lbl));
+              const fullLbl = escHtml(lbl);
+              const ly = y < 125 ? y - 9 : y + 15;
+              marks.push(
+                `<line x1="190" y1="125" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(48, 52, 63, 0.28)" stroke-width="1.2" stroke-dasharray="3 2" />` +
+                `<g class="ov-pin" tabindex="0" role="button" data-full="${fullLbl}">` +
+                `<rect x="${(x - 4.5).toFixed(1)}" y="${(y - 4.5).toFixed(1)}" width="9" height="9" rx="1.5" fill="#30343f" stroke="#ffffff" stroke-width="1.2" />` +
+                `<text x="${x.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" class="ov-pin-lbl is-target">${shortLbl}</text>` +
+                `</g>`,
+              );
+            });
+
+            plumeDots.innerHTML = marks.join('');
+            if (diagramReadout) {
+              diagramReadout.textContent = `Showing ${upItems.length} representative inputs and ${downItems.length} governed targets — hover or tap any pin for full text.`;
+            }
+
+            plumeDots.querySelectorAll<SVGGElement>('.ov-pin').forEach((pin) => {
+              const showPin = () => {
+                if (diagramReadout && pin.dataset.full) {
+                  diagramReadout.textContent = pin.dataset.full;
+                }
+              };
+              pin.addEventListener('mouseover', showPin);
+              pin.addEventListener('focus', showPin);
+              pin.addEventListener('click', showPin);
+            });
+          }
+
+          const evList = document.getElementById('stEvidenceList');
+          if (evList) {
+            evList.innerHTML = sp.evidence
+              .map(
+                (ev: any) => `
+                <div class="ev-card">
+                  <div class="ev-head">
+                    <code>${escHtml(ev.id)}</code>
+                    <span class="ev-peak-box">${escHtml(ev.highlight)}</span>
+                  </div>
+                  <p>${escHtml(ev.text)}</p>
+                </div>
+              `,
+              )
+              .join('');
+          }
+
+          const upEl = document.getElementById('stCircuitUp');
+          if (upEl) {
+            upEl.innerHTML = sp.circuit.upstream.map((u: string) => `<div class="cc-pill">${escHtml(u)}</div>`).join('');
+          }
+          const downEl = document.getElementById('stCircuitDown');
+          if (downEl) {
+            downEl.innerHTML = sp.circuit.downstream
+              .map((d: string) => `<div class="cc-pill is-target"><code>${escHtml(d)}</code></div>`)
+              .join('');
+          }
+        }
+
+        function applyFilters() {
+          const q = (searchInput?.value || '').trim().toLowerCase();
+          let shown = 0;
+          railItems.forEach((item) => {
+            const k = item.dataset.kind || '';
+            const kindMatch =
+              activeFilter === 'all' ||
+              (activeFilter === 'pattern' ? k === 'pattern' || k === 'anti-pattern' : k === activeFilter);
+            const textMatch = !q || (item.dataset.search || '').includes(q);
+            const vis = kindMatch && textMatch;
+            item.style.display = vis ? '' : 'none';
+            if (vis) shown += 1;
+          });
+          if (railShown) railShown.textContent = `${shown} of ${railItems.length}`;
+        }
+
+        railItems.forEach((item) => {
+          item.addEventListener('click', () => {
+            if (item.dataset.uid) selectSpecimen(item.dataset.uid);
+          });
+        });
+
+        filterBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            activeFilter = btn.dataset.kfilter || 'all';
+            filterBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+            applyFilters();
+          });
+        });
+
+        searchInput?.addEventListener('input', applyFilters);
+        window.addEventListener('keydown', (e) => {
+          if (e.key === '/' && document.activeElement !== searchInput) {
+            e.preventDefault();
+            searchInput?.focus();
+          }
+        });
+
+        randomBtn?.addEventListener('click', () => {
+          const visible = railItems.filter((el) => el.style.display !== 'none');
+          if (visible.length > 0) {
+            const pick = visible[Math.floor(Math.random() * visible.length)];
+            if (pick.dataset.uid) {
+              selectSpecimen(pick.dataset.uid);
+              pick.scrollIntoView({ block: 'nearest' });
+            }
+          }
+        });
+
+        tabBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const target = btn.dataset.atab;
+            tabBtns.forEach((b) => {
+              const on = b === btn;
+              b.classList.toggle('is-active', on);
+              b.setAttribute('aria-selected', String(on));
+            });
+            tabPanels.forEach((p) => p.classList.toggle('is-hidden', p.dataset.apanel !== target));
+          });
+        });
+
+        if (specimens[0]) selectSpecimen(specimens[0].uid);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initAtlas);
+      } else {
+        initAtlas();
+      }
+    </script>
+  </body>
+</html>
+
+<style>
+  :root {
+    --c-rose-pale: #ffd9da;
+    --c-rose: #ea638c;
+    --c-burgundy: #89023e;
+    --c-slate: #30343f;
+    --c-night: #1b2021;
+    --c-white: #ffffff;
+    --c-surface-subtle: #fff8f8;
+    --c-border: #ffd9da;
+    --c-border-strong: #ea638c;
+    --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  .atlas-body {
+    margin: 0;
+    background: var(--c-white);
+    color: var(--c-night);
+    font-family: var(--font-sans);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+
+  .atlas-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    min-height: 58px;
+    background: rgba(255, 255, 255, 0.96);
+    border-bottom: 1.5px solid var(--c-border);
+    padding: 0.45rem 1.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .atb-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    text-decoration: none;
+    color: var(--c-night);
+  }
+  .glyph { color: var(--c-burgundy); font-weight: 900; font-size: 1.1rem; }
+  .name { font-family: var(--font-mono); font-weight: 900; letter-spacing: 0.05em; }
+  .divider { color: var(--c-rose); font-weight: 700; }
+  .sub { font-weight: 700; font-size: 0.95rem; color: var(--c-slate); }
+
+  .atb-search-wrap { flex: 1; max-width: 380px; min-width: 200px; }
+  .atb-search {
+    width: 100%;
+    padding: 0.45rem 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    border: 1.5px solid var(--c-border);
+    border-radius: 2px;
+    background: var(--c-surface-subtle);
+    color: var(--c-night);
+  }
+  .atb-search:focus { outline: none; border-color: var(--c-burgundy); background: #ffffff; }
+
+  .atb-nav {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+  .atb-nav a { color: var(--c-slate); text-decoration: none; }
+  .atb-nav a:hover { color: var(--c-burgundy); }
+  .atb-cta {
+    background: var(--c-burgundy);
+    color: #ffffff !important;
+    padding: 0.32rem 0.65rem;
+    border-radius: 2px;
+  }
+  .atb-random-btn {
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    font-weight: 800;
+    padding: 0.3rem 0.6rem;
+    border: 1.5px solid var(--c-rose);
+    background: #fff8f9;
+    color: var(--c-burgundy);
+    border-radius: 2px;
+    cursor: pointer;
+  }
+
+  @media (max-width: 860px) {
+    .atb-search-wrap { display: none; }
+  }
+
+  /* Split Shell */
+  .atlas-shell {
+    display: grid;
+    grid-template-columns: 335px 1fr;
+    border-bottom: 2px solid var(--c-border);
+  }
+  .atlas-rail, .atlas-main, .atlas-stage-inner { min-width: 0; }
+
+  @media (max-width: 920px) {
+    .atlas-shell { grid-template-columns: 1fr; }
+  }
+
+  .atlas-rail {
+    border-right: 1.5px solid var(--c-border);
+    background: #fffcfc;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 58px);
+    position: sticky;
+    top: 58px;
+  }
+  @media (max-width: 920px) {
+    .atlas-rail {
+      position: static;
+      max-height: 290px;
+      border-right: none;
+      border-bottom: 2px solid var(--c-border);
+    }
+  }
+
+  .rail-controls {
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid var(--c-border);
+    background: #ffffff;
+  }
+  .rail-count-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.8rem;
+    margin-bottom: 0.5rem;
+    font-family: var(--font-mono);
+    color: var(--c-slate);
+  }
+  .rail-filters { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+  .rf-btn {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 0.25rem 0.48rem;
+    border: 1px solid var(--c-border);
+    background: var(--c-surface-subtle);
+    color: var(--c-slate);
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  .rf-btn.is-active {
+    background: var(--c-burgundy);
+    border-color: var(--c-burgundy);
+    color: #ffffff;
+  }
+
+  .rail-list { overflow-y: auto; flex: 1; }
+  .rail-item {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--c-border);
+    padding: 0.8rem 1rem;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    transition: background 0.12s;
+  }
+  .rail-item:hover { background: #fff4f6; }
+  .rail-item.is-selected {
+    background: #fff0f3;
+    border-left: 4px solid var(--c-burgundy);
+  }
+  .ri-top { display: flex; align-items: flex-start; gap: 0.4rem; }
+  .ri-glyph { font-weight: 900; color: var(--c-burgundy); flex-shrink: 0; }
+  .ri-title {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 800;
+    color: var(--c-night);
+    background: transparent;
+    border: none;
+    padding: 0;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .ri-domain { font-family: var(--font-mono); font-size: 0.67rem; color: var(--c-rose); font-weight: 700; }
+  .ri-snip {
+    margin: 0;
+    font-size: 0.74rem;
+    color: var(--c-slate);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.38;
+  }
+
+  /* Main Stage */
+  .atlas-main { padding: 2rem 2.25rem 3rem; }
+  @media (max-width: 680px) { .atlas-main { padding: 1.2rem; } }
+  .atlas-stage-inner { max-width: 58rem; margin: 0 auto; }
+
+  .atlas-intro {
+    margin-bottom: 1.4rem;
+    padding-bottom: 1.15rem;
+    border-bottom: 2px solid var(--c-rose-pale);
+  }
+  .ai-top-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .ai-kicker {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: var(--c-burgundy);
+  }
+  .ai-jump-link {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: var(--c-burgundy);
+    text-decoration: underline;
+  }
+  .atlas-intro h1 { font-size: 1.85rem; font-weight: 900; margin: 0.15rem 0 0.45rem; color: var(--c-night); }
+  .atlas-intro p { margin: 0 0 0.75rem; color: var(--c-slate); font-size: 0.94rem; line-height: 1.55; }
+  .ai-legend-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1.25rem;
+    font-size: 0.78rem;
+    color: var(--c-night);
+    background: var(--c-surface-subtle);
+    border: 1px solid var(--c-border);
+    padding: 0.5rem 0.85rem;
+    border-radius: 2px;
+  }
+
+  .specimen-hero {
+    background: #ffffff;
+    border: 2px solid var(--c-border);
+    border-radius: 2px;
+    padding: 1.45rem;
+    margin-bottom: 1.25rem;
+    box-shadow: 0 6px 22px rgba(27, 32, 33, 0.04);
+  }
+  .sh-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.55rem;
+  }
+  .sh-badge {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    background: var(--c-burgundy);
+    color: #ffffff;
+    padding: 0.16rem 0.52rem;
+    border-radius: 2px;
+  }
+  .sh-domain { font-family: var(--font-mono); font-size: 0.75rem; font-weight: 800; color: var(--c-rose); }
+  .sh-repo { margin-left: auto; font-family: var(--font-mono); font-size: 0.72rem; color: var(--c-slate); }
+  .sh-title {
+    font-family: var(--font-mono);
+    font-size: clamp(1.1rem, 3.2vw, 1.4rem);
+    font-weight: 900;
+    color: var(--c-night);
+    margin: 0 0 0.5rem;
+    border: none;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+  .sh-statement { font-size: 0.98rem; line-height: 1.6; color: var(--c-night); margin: 0 0 0.95rem; }
+  .sh-directive-box {
+    background: #fff8f9;
+    border: 1px solid var(--c-border);
+    border-left: 3px solid var(--c-burgundy);
+    padding: 0.8rem 1rem;
+    border-radius: 2px;
+    margin-bottom: 0.95rem;
+  }
+  .shd-k {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    color: var(--c-burgundy);
+    margin-bottom: 0.22rem;
+  }
+  .shd-v { margin: 0; font-size: 0.88rem; line-height: 1.55; color: var(--c-night); }
+  .sh-scope-row { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+  :global(.scope-chip) { font-family: var(--font-mono); font-size: 0.72rem; padding: 0.16rem 0.5rem; border-radius: 2px; font-weight: 700; }
+  :global(.path-chip) { background: var(--c-surface-subtle); border: 1px solid var(--c-border); color: var(--c-night); }
+  :global(.tag-chip) { background: #fff0f3; border: 1px solid var(--c-rose); color: var(--c-burgundy); }
+
+  /* Tabs */
+  .atlas-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6rem; margin-bottom: 1rem; }
+  @media (max-width: 640px) { .atlas-tabs { grid-template-columns: 1fr; } }
+  .at-tab {
+    padding: 0.65rem 0.85rem;
+    background: var(--c-surface-subtle);
+    border: 1.5px solid var(--c-border);
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: var(--c-slate);
+    cursor: pointer;
+  }
+  .at-tab.is-active { background: var(--c-burgundy); border-color: var(--c-burgundy); color: #ffffff; }
+  .is-hidden { display: none; }
+
+  .at-panel {
+    background: #ffffff;
+    border: 1.5px solid var(--c-border);
+    border-radius: 2px;
+    padding: 1.25rem;
+  }
+
+  .ov-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 1.2rem; align-items: stretch; }
+  @media (max-width: 740px) { .ov-grid { grid-template-columns: 1fr; } }
+
+  .ov-plume-box {
+    background: #fffcfc;
+    border: 1px solid var(--c-border);
+    border-radius: 2px;
+    padding: 0.65rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .ov-plume-legend {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    color: var(--c-slate);
+  }
+  .opl-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; margin-right: 0.2rem; }
+  .opl-dot.is-up { background: var(--c-rose); }
+  .opl-dot.is-hub { background: var(--c-burgundy); }
+  .opl-sq { display: inline-block; width: 8px; height: 8px; background: var(--c-slate); border-radius: 1px; vertical-align: middle; margin-right: 0.2rem; }
+
+  .ov-plume-svg { width: 100%; height: auto; display: block; }
+  :global(.ov-pin) { cursor: pointer; outline: none; }
+  :global(.ov-pin-lbl) {
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    font-weight: 700;
+    fill: var(--c-burgundy);
+    pointer-events: none;
+  }
+  :global(.ov-pin-lbl.is-target) { fill: var(--c-slate); }
+
+  .ov-hover-readout {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--c-night);
+    background: #ffffff;
+    border: 1px solid var(--c-border);
+    padding: 0.35rem 0.55rem;
+    border-radius: 2px;
+  }
+
+  .ov-stats-col { display: flex; flex-direction: column; gap: 0.7rem; justify-content: center; }
+  .ov-stat-card {
+    background: var(--c-surface-subtle);
+    border: 1px solid var(--c-border);
+    padding: 0.75rem 0.95rem;
+    border-radius: 2px;
+    display: flex;
+    flex-direction: column;
+  }
+  .osc-k { font-family: var(--font-mono); font-size: 0.65rem; font-weight: 800; color: var(--c-slate); }
+  .osc-v { font-family: var(--font-mono); font-size: 1.3rem; font-weight: 900; color: var(--c-burgundy); margin: 0.1rem 0; }
+  .osc-sub { font-size: 0.76rem; color: var(--c-slate); line-height: 1.35; }
+
+  /* Evidence Tab */
+  .ev-list { display: flex; flex-direction: column; gap: 0.7rem; }
+  :global(.ev-card) {
+    background: var(--c-surface-subtle);
+    border: 1px solid var(--c-border);
+    padding: 0.85rem 1rem;
+    border-radius: 2px;
+  }
+  :global(.ev-head) {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.35rem;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+  :global(.ev-head code) { font-weight: 800; color: var(--c-night); }
+  :global(.ev-peak-box) {
+    background: #fff0f3;
+    border: 1px solid var(--c-rose);
+    color: var(--c-burgundy);
+    padding: 0.08rem 0.45rem;
+    border-radius: 2px;
+    font-weight: 800;
+    font-size: 0.7rem;
+  }
+  :global(.ev-card p) { margin: 0; font-size: 0.88rem; color: var(--c-night); line-height: 1.5; }
+
+  /* Circuit Tab with Real SVG Wires */
+  .circuit-box {
+    display: grid;
+    grid-template-columns: 1fr 200px 1fr;
+    gap: 0.6rem;
+    align-items: center;
+  }
+  @media (max-width: 780px) {
+    .circuit-box { grid-template-columns: 1fr; }
+    .cc-wires-svg { display: none; }
+  }
+  .cc-head {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    color: var(--c-slate);
+    margin-bottom: 0.55rem;
+  }
+  .cc-items { display: flex; flex-direction: column; gap: 0.45rem; }
+  :global(.cc-pill) {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    background: var(--c-surface-subtle);
+    border: 1px solid var(--c-border);
+    padding: 0.5rem 0.7rem;
+    border-radius: 2px;
+    color: var(--c-night);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  :global(.cc-pill.is-target) { border-color: var(--c-rose); background: #fff8f9; }
+  .cc-mid {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 150px;
+  }
+  .cc-wires-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .cc-wire {
+    fill: none;
+    stroke: var(--c-rose);
+    stroke-width: 1.8;
+  }
+  .cc-hub-node {
+    position: relative;
+    z-index: 2;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 900;
+    background: var(--c-burgundy);
+    color: #ffffff;
+    padding: 0.65rem 0.75rem;
+    border-radius: 2px;
+    text-align: center;
+    max-width: 132px;
+    overflow-wrap: anywhere;
+    box-shadow: 0 6px 18px rgba(137, 2, 62, 0.22);
+  }
+
+  /* Macro Topology Sections Below Explorer */
+  .atlas-macro-section {
+    padding: 3.5rem 1.5rem;
+    border-bottom: 2px solid var(--c-rose-pale);
+    background: #ffffff;
+  }
+  .atlas-macro-inner {
+    max-width: 76rem;
+    margin: 0 auto;
+  }
+  .macro-header {
+    max-width: 52rem;
+    margin-bottom: 1.75rem;
+  }
+  .macro-header h2 {
+    font-size: clamp(1.65rem, 3.2vw, 2.35rem);
+    font-weight: 900;
+    margin: 0.25rem 0 0.65rem;
+    color: var(--c-night);
+  }
+  .macro-header p {
+    margin: 0;
+    font-size: 1rem;
+    color: var(--c-slate);
+    line-height: 1.62;
+  }
+</style>

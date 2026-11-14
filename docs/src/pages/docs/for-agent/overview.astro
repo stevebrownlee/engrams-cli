@@ -25,26 +25,19 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
   <ol class="loop">
     <li>
-      <strong>Orient.</strong> <code>engrams prime</code> loads a token-budgeted briefing at session
-      start. Before editing files, <code>engrams relevant &lt;paths&gt;</code> surfaces every
-      decision and pattern anchored to them.
+      <strong>Orient &amp; Check Before Editing.</strong> <code>engrams prime</code> loads active playbooks and focus at session start. Before modifying or creating files, <code>engrams advise &lt;paths&gt;</code> returns matching playbooks, contracts, and pattern rules in ~1ms.
     </li>
     <li>
-      <strong>Log decisions as they happen.</strong> <code>engrams decision log</code> the moment a
-      design choice is made — not at session end, when the rationale is already gone.
+      <strong>Log decisions as they happen.</strong> <code>engrams decision log --contract "..."</code> records choices while the reasoning is fresh—not at session end.
     </li>
     <li>
-      <strong>Wire it in.</strong> <code>engrams link add</code> connects the new item to what it
-      implements, depends on, or supersedes. Links are what turn a list into a reasoning web.
+      <strong>Wire it in.</strong> <code>engrams link add</code> connects new items with <code>implements</code>, <code>depends_on</code>, or <code>supersedes</code> so retired decisions step aside automatically.
     </li>
     <li>
-      <strong>Track the work.</strong> <code>engrams progress log</code> records task state so the
-      next session knows exactly where things stand.
+      <strong>Track the work.</strong> <code>engrams progress log</code> records task state so future sessions know where work stands.
     </li>
     <li>
-      <strong>Hand off.</strong> <code>engrams active-context update --patch</code> merges the
-      session's outcome into the named workstream track, then <code>engrams export</code> dumps
-      Markdown for git. Commit <code>engrams_export/</code> with the code.
+      <strong>Close &amp; Export.</strong> <code>engrams session close</code> tallies guided retrievals and surfaces new playbook prompts for human review, and <code>engrams export</code> writes clean Markdown to <code>engrams_export/</code> for Git.
     </li>
   </ol>
 
@@ -80,13 +73,11 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
   </p>
   <div class="grid grid-3 stats reveal-stagger">
     <div class="stat"><div class="stat-num">23</div><div class="stat-label">nodes · day 1</div></div>
-    <div class="stat"><div class="stat-num">43</div><div class="stat-label">nodes · week 1</div></div>
-    <div class="stat"><div class="stat-num">71</div><div class="stat-label">nodes · month 1</div></div>
+    <div class="stat"><div class="stat-num">71</div><div class="stat-label">nodes · day 26 (v0.9)</div></div>
+    <div class="stat"><div class="stat-num">318</div><div class="stat-label">nodes · v0.17 today</div></div>
   </div>
   <p>
-    29 reasoning links across 26 days of real feature work — policy engine, ontology, schema,
-    search. Day 1 the agent could fetch one fact. By week 4 it could traverse
-    <code>depends_on</code> chains and answer "what breaks if I revisit this?"
+    From 1 link on Day 1 to 808 edges and 3 active playbooks in v0.17.0: what started as simple fact lookup now guides edits automatically before a file is even opened.
   </p>
 
   <div class="callout note reveal">

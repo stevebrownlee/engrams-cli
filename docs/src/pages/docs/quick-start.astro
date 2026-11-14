@@ -3,32 +3,27 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 
 <DocsLayout title="Quick Start" description="Get Engrams running in your project in under five minutes — from zero to schema-guided retrieval.">
-  <h1>Quick Start: Cognitive Schemas in 5 Minutes</h1>
+  <h1>5-Minute Quick Start</h1>
   <p class="lead">
-    From an empty repository to active cognitive schemas in five simple commands.
-    By the end, your AI assistant can plan features, verify contracts, and receive high-level architectural rules before opening source files.
-    Make sure you have completed the <a href="/docs/installation">installation</a> first.
+    Go from an empty folder to an active reusable playbook (called a <strong>Schema</strong>) in five copy-pasteable steps.
+    Every command below runs cleanly on a brand-new repository after <a href="/docs/installation">installing Engrams</a>.
   </p>
 
-  <h2>Agent Setup</h2>
+  <h2>Before You Start: Give Your AI the Operating Rules</h2>
   <p>
-    Engrams provides a built-in <code>instructions</code> command that outputs the standardized operating protocol for LLM agents:
+    Engrams includes a built-in <code>instructions</code> command that prints the complete agent workflow. Append it to <code>AGENTS.md</code>, <code>CLAUDE.md</code>, or your editor rules file:
   </p>
-  <pre><code>engrams instructions</code></pre>
-  <p>
-    Run this in your project root and paste the output directly into your <code>AGENTS.md</code> file, <code>.cursorrules</code>, or system prompt configuration.
-  </p>
+  <pre><code>engrams instructions &gt;&gt; AGENTS.md</code></pre>
 
-  <h2>5-Minute Walkthrough</h2>
+  <h2>Runnable 5-Minute Walkthrough</h2>
   <div class="steps">
-
     <!-- Step 1 -->
     <div class="step">
       <div class="step-num">1</div>
       <div class="step-body">
-        <h3>Initialize the local database</h3>
+        <h3>Initialize your project database</h3>
         <p>
-          Create the embedded SQLite database in your workspace:
+          Create the local SQLite database at <code>engrams/context.db</code> (zero background processes or ports):
         </p>
         <pre><code>engrams init</code></pre>
       </div>
@@ -38,15 +33,27 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
     <div class="step">
       <div class="step-num">2</div>
       <div class="step-body">
-        <h3>Log an architecture decision with an explicit contract</h3>
+        <h3>Log three related decisions across two files</h3>
         <p>
-          When introducing an interface, behavior, or adapter, embed its contract so future sessions don't need to read implementation files:
+          In normal work, your AI logs architecture decisions as you build features. Including <code>--contract</code> records exact function signatures so future sessions don't need to re-read source files:
         </p>
         <pre><code>engrams decision log \
-  --summary "Provider behavior for payment adapters" \
-  --contract "fn process(amount: u64, currency: &amp;str) -> Result&lt;Receipt, PaymentError&gt;" \
-  --rationale "Pluggable payment processors across Stripe and PayPal" \
-  --tags payment,adapter,api \
+  --summary "All payment adapters implement a shared PaymentProvider trait" \
+  --contract "fn charge(amount_cents: u64, idempotency_key: &amp;str) -&gt; Result&lt;Receipt, PayError&gt;" \
+  --rationale "Keep checkout code independent of Stripe or PayPal SDKs" \
+  --tags payment,adapter \
+  --anchor src/adapters/stripe.rs
+
+engrams decision log \
+  --summary "Forward caller idempotency_key on every outbound provider request" \
+  --rationale "Prevent duplicate customer charges when network retries fire" \
+  --tags payment,adapter \
+  --anchor src/adapters/paypal.rs
+
+engrams decision log \
+  --summary "Never log raw card or bank account tokens in adapter errors" \
+  --rationale "Keep sensitive payment credentials out of application logs" \
+  --tags payment,adapter,security \
   --anchor src/adapters/stripe.rs</code></pre>
       </div>
     </div>
@@ -55,17 +62,18 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
     <div class="step">
       <div class="step-num">3</div>
       <div class="step-body">
-        <h3>Propose and confirm a Cognitive Schema</h3>
+        <h3>Turn those 3 notes into one reusable Schema (mental model)</h3>
         <p>
-          Propose a reviewed schema with a plain-language claim, conditional trigger-and-rule instruction, and scope, then confirm it:
+          Once 3+ notes span at least 2 files (or 2 days), propose a reusable playbook with a plain-English claim, trigger, rule, and directory scope—then confirm it:
         </p>
         <pre><code>engrams schema propose \
   --members decision:1,decision:2,decision:3 \
   --name payment-adapters \
-  --statement "All payment adapters share one idempotent provider contract and strict PII redaction" \
-  --trigger "editing payment adapter implementations" \
-  --rule "implement PaymentProvider; use Stripe idempotent keys; never log raw card numbers" \
-  --scope-paths src/adapters --scope-tags payment,adapter
+  --statement "Payment adapters share one idempotent trait and redact credentials from all error paths" \
+  --trigger "adding or editing a payment provider under src/adapters" \
+  --rule "implement PaymentProvider::charge with idempotency_key and redact raw payment tokens from logs" \
+  --scope-paths src/adapters \
+  --scope-tags payment,adapter
 
 engrams schema confirm proposal:1</code></pre>
       </div>
@@ -75,23 +83,23 @@ engrams schema confirm proposal:1</code></pre>
     <div class="step">
       <div class="step-num">4</div>
       <div class="step-body">
-        <h3>Intercept edits with schema-guided advice</h3>
+        <h3>Watch <code>engrams advise</code> guide a brand-new file before any edit</h3>
         <p>
-          Before touching code, your agent runs <code>advise</code>. Engrams surfaces the matching schema above all constraints in under 300 tokens:
+          Suppose next week your AI creates a brand-new <code>src/adapters/adyen.rs</code> file that doesn't even exist yet. Running <code>advise</code> matches <code>scope.paths</code> in ~1 millisecond and hands the AI the complete playbook upfront:
         </p>
-        <pre><code>engrams advise src/adapters/stripe.rs</code></pre>
+        <pre><code>engrams advise src/adapters/adyen.rs</code></pre>
         <pre><code>&#123;
   "schemas": [
     &#123;
       "id": 1,
       "name": "payment-adapters",
-      "statement": "All payment adapters share one idempotent provider contract and strict PII redaction",
-      "summary": "Fires when editing payment adapter implementations: implement PaymentProvider...",
+      "statement": "Payment adapters share one idempotent trait and redact credentials from all error paths",
+      "summary": "Fires when adding or editing a payment provider under src/adapters: implement PaymentProvider::charge with idempotency_key and redact raw payment tokens from logs.",
       "scope": &#123; "tags": ["adapter", "payment"], "paths": ["src/adapters"] &#125;,
-      "matched_by": &#123; "via": "member_anchor", "value": "src/adapters/stripe.rs" &#125;
+      "matched_by": &#123; "via": "scope_path", "value": "src/adapters" &#125;
     &#125;
   ],
-  "constraints": [ ... ],
+  "constraints": [],
   "violations": []
 &#125;</code></pre>
       </div>
@@ -101,16 +109,12 @@ engrams schema confirm proposal:1</code></pre>
     <div class="step">
       <div class="step-num">5</div>
       <div class="step-body">
-        <h3>Close the session, view token ROI, and catch new opportunities</h3>
+        <h3>Close the session and export to Git</h3>
         <p>
-          At session end, record your PR, view your exact schema guidance count, and receive ready-to-fill <code>propose_command</code> templates for new candidate schemas:
+          At the end of a session, <code>session close</code> tallies how many times your schemas guided the AI and surfaces any new recurring storylines ready to become your next schema. (Pass <code>--pr &lt;number&gt;</code> once a Pull Request is linked to your decisions.)
         </p>
-        <pre><code>engrams session close --pr 42</code></pre>
-        <pre><code>&#123;
-  "closed": true,
-  "schema_value": &#123; "guided_retrievals": 3, "distinct_schemas": 1, "schemas": [&#123; "id": 1, "name": "payment-adapters", "guided": 3 &#125;] &#125;,
-  "schema_prompts": [ ... ]
-&#125;</code></pre>
+        <pre><code>engrams session close --reads-skipped 6 --tokens-saved 12000
+engrams export</code></pre>
       </div>
     </div>
   </div>

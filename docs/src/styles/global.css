@@ -30,6 +30,13 @@
   --color-link:        #89023e;
   --color-link-hover:  #ea638c;
 
+  /* Harmonized aliases so legacy doc components never fall back to transparent */
+  --lavender:          #fff4f6;
+  --sky-aqua:          #ea638c;
+  --maya-blue:         #89023e;
+  --powder-blue:       #e9b4bc;
+  --pastel-petal:      #ffd9da;
+  --gold-primary:      #ea638c;
   --sidebar-width: 260px;
   --toc-width:     220px;
   --header-height: 60px;
@@ -94,9 +101,9 @@ code {
   font-size: .875em;
   background: var(--color-bg-code);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  padding: .1em .35em;
-  color: #c0392b;
+  border-radius: 3px;
+  padding: .1em .38em;
+  color: var(--color-burgundy);
 }
 
 pre {
@@ -147,20 +154,20 @@ td {
   vertical-align: top;
 }
 tr:last-child td { border-bottom: none; }
-tbody tr:hover { background: #f5f7fb; }
+tbody tr:hover { background: #fff8f9; }
 
 /* ── Callout / Tip boxes ────────────────────────────────── */
 .callout {
-  border-left: 4px solid var(--color-accent);
-  background: rgba(86, 203, 249, .08);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border-left: 4px solid var(--color-burgundy);
+  background: #fff8f9;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   padding: 1rem 1.25rem;
   margin: 1.5rem 0;
 }
-.callout.tip    { border-color: var(--sky-aqua);    background: rgba(86,203,249,.08); }
-.callout.note   { border-color: var(--maya-blue);   background: rgba(127,190,235,.08); }
-.callout.warn   { border-color: #f0a500;             background: rgba(240,165,0,.08); }
-.callout.danger { border-color: #e05555;             background: rgba(224,85,85,.08); }
+.callout.tip    { border-color: var(--color-burgundy); background: #fff8f9; }
+.callout.note   { border-color: var(--color-rose);     background: #fffbfc; }
+.callout.warn   { border-color: #c97a00;               background: #fffaf0; }
+.callout.danger { border-color: #c92a2a;               background: #fff5f5; }
 .callout strong { display: block; margin-bottom: .25rem; font-size: .875rem; text-transform: uppercase; letter-spacing: .06em; }
 
 /* ── Scrollbar ──────────────────────────────────────────── */

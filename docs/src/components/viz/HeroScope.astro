@@ -1,0 +1,732 @@
+---
+import heroData from '../../../public/data/hero-scope.json';
+
+const { engramsHeroGraph, heroGraph } = heroData;
+const graphs = [
+  { key: 'engrams', label: 'engrams-cli (23)', graph: engramsHeroGraph },
+  { key: 'meridian', label: 'Production App (71)', graph: heroGraph },
+];
+
+const initial = graphs[0].graph;
+const schema = initial.schemas[0];
+const nodeById = new Map(initial.nodes.map((n) => [n.id, n]));
+
+function hexagonPoints(cx: number, cy: number, r: number) {
+  const pts: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i - Math.PI / 6;
+    pts.push(`${(cx + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`);
+  }
+  return pts.join(' ');
+}
+
+function shortenEdge(x1: number, y1: number, x2: number, y2: number, padEnd = 10) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  return {
+    x1,
+    y1,
+    x2: Math.round((x2 - (dx / len) * padEnd) * 10) / 10,
+    y2: Math.round((y2 - (dy / len) * padEnd) * 10) / 10,
+  };
+}
+---
+
+<section class="hero-section" id="top">
+  <div class="hero-grid">
+    <!-- Left Column: Calm, Benefit-First Copy & Single Action Row -->
+    <div class="hero-copy-col">
+      <h1 class="hero-title">
+        Project Memory That Stops Your AI
+        <span class="accent">From Repeating Mistakes.</span>
+      </h1>
+
+      <p class="hero-lede">
+        Your AI forgets settled decisions between sessions and wastes tokens re-reading files. Engrams saves your
+        team's rules locally and delivers the right playbook for a file—before a single line of code is written.
+      </p>
+
+      <div class="hero-actions">
+        <a href="/docs/quick-start" class="btn-action primary">5-Minute Quick Start →</a>
+        <a href="#simulator" class="hero-link">See live example ↓</a>
+      </div>
+    </div>
+
+    <!-- Right Column: Clean Directed Knowledge Graph -->
+    <div class="hero-viz-col">
+      <figure
+        class="kg-card"
+        id="heroKnowledgeGraph"
+        aria-label="Interactive directed knowledge graph showing how one playbook connects decisions, rules, and source files."
+      >
+        <div class="kg-header">
+          <div class="kg-legend" aria-hidden="true">
+            <span><i class="lg-hex">⬡</i> Playbook</span>
+            <span><i class="lg-dot"></i> Decision</span>
+            <span><i class="lg-sq"></i> File</span>
+          </div>
+
+          <div class="kg-switch" role="group" aria-label="Example graph">
+            {graphs.map((g, idx) => (
+              <button
+                type="button"
+                aria-pressed={idx === 0 ? 'true' : 'false'}
+                class={`kg-sw-btn ${idx === 0 ? 'is-active' : ''}`}
+                data-graph-key={g.key}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="kg-stage" id="kgStage">
+          <svg viewBox="0 0 880 540" class="kg-svg" id="kgSvg">
+            <defs>
+              <radialGradient id="schemaCenterGlow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#ea638c" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="#ea638c" stop-opacity="0" />
+              </radialGradient>
+              <marker
+                id="kgArrow"
+                viewBox="0 0 10 10"
+                refX="7"
+                refY="5"
+                markerWidth="5.5"
+                markerHeight="5.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="rgba(48, 52, 63, 0.34)" />
+              </marker>
+              <marker
+                id="kgArrowActive"
+                viewBox="0 0 10 10"
+                refX="7"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#89023e" />
+              </marker>
+            </defs>
+
+            <ellipse
+              cx={schema.x}
+              cy={schema.y}
+              rx="148"
+              ry="108"
+              fill="none"
+              stroke="#eef0f4"
+              stroke-width="1.2"
+              stroke-dasharray="4 4"
+            />
+            <ellipse
+              cx={schema.x}
+              cy={schema.y}
+              rx="295"
+              ry="190"
+              fill="none"
+              stroke="#f3f4f8"
+              stroke-width="1"
+              stroke-dasharray="3 5"
+            />
+
+            <!-- 1. Directed Edges -->
+            <g class="kg-edges" id="kgEdgesGroup">
+              {initial.edges.map((e) => {
+                const s = nodeById.get(e.source);
+                const t = nodeById.get(e.target);
+                if (!s || !t) return null;
+                const seg = shortenEdge(s.x, s.y, t.x, t.y, e.hop === 1 ? 11 : 9);
+                return (
+                  <line
+                    x1={seg.x1}
+                    y1={seg.y1}
+                    x2={seg.x2}
+                    y2={seg.y2}
+                    marker-end="url(#kgArrow)"
+                    class={`kg-edge hop-${e.hop}`}
+                    data-src={e.source}
+                    data-tgt={e.target}
+                    data-hop={e.hop}
+                  />
+                );
+              })}
+            </g>
+
+            <!-- 2. Nodes (Touch, Click, Focus & Hover Operable; Clean Uncluttered Canvas) -->
+            <g class="kg-nodes" id="kgNodesGroup">
+              {initial.nodes
+                .filter((n) => n.kind !== 'schema')
+                .map((n) => {
+                  const r = n.minHop === 1 ? 7 : 5.5;
+                  return (
+                    <g
+                      class={`kg-node kind-${n.kind} hop-${n.minHop}`}
+                      transform={`translate(${n.x}, ${n.y})`}
+                      tabindex="0"
+                      role="button"
+                      aria-label={`${n.label}: ${n.title}`}
+                      data-node-id={n.id}
+                      data-hop={n.minHop}
+                      data-label={n.label}
+                      data-kind={n.kind}
+                      data-title={n.title}
+                    >
+                      <circle r="15" fill="transparent" />
+                      {n.kind === 'system_pattern' ? (
+                        <polygon points={`0,${-(r + 2)} ${r + 2},0 0,${r + 2} ${-(r + 2)},0`} class="node-shape" />
+                      ) : n.kind === 'code' ? (
+                        <rect x={-r} y={-r} width={r * 2} height={r * 2} rx="1.6" class="node-shape" />
+                      ) : (
+                        <circle r={r} class="node-shape" />
+                      )}
+                    </g>
+                  );
+                })}
+            </g>
+
+            <!-- 3. Central Playbook Hub -->
+            <g
+              class="kg-schema-hub"
+              id="kgSchemaHub"
+              tabindex="0"
+              role="button"
+              aria-label={`Playbook ${schema.slug}: click or hover to highlight all ${schema.connectedCount} connected items`}
+            >
+              <circle cx={schema.x} cy={schema.y} r="50" fill="url(#schemaCenterGlow)" class="hub-glow" />
+              <circle cx={schema.x} cy={schema.y} r="46" fill="transparent" />
+              <circle cx={schema.x} cy={schema.y} r="22" class="hub-ring" />
+              <polygon points={hexagonPoints(schema.x, schema.y, 16)} class="hub-hex" />
+              <text x={schema.x} y={schema.y + 4.5} text-anchor="middle" class="hub-glyph">⬡</text>
+
+              <g transform={`translate(${schema.x}, ${schema.y + 38})`} class="hub-plate">
+                <rect x="-106" y="-11" width="212" height="22" rx="3" class="hub-plate-bg" />
+                <text x="0" y="3.5" text-anchor="middle" class="hub-plate-txt" id="kgHubSlugTxt">
+                  {schema.slug}
+                </text>
+              </g>
+            </g>
+          </svg>
+        </div>
+
+        <!-- Calm Single-Line Live Inspector -->
+        <figcaption class="kg-footer" id="kgNodeFooter" role="status" aria-live="polite">
+          <div class="kgf-top">
+            <span class="kgf-badge" id="knfBadge">PLAYBOOK</span>
+            <code class="kgf-id" id="knfId">{schema.slug}</code>
+            <span class="kgf-stats" id="knfStats">
+              {schema.hop1Count} decisions · {schema.connectedCount} linked items
+            </span>
+          </div>
+          <p class="kgf-desc" id="knfDesc">
+            {schema.statement}
+          </p>
+        </figcaption>
+      </figure>
+
+      <script
+        type="application/json"
+        id="heroGraphsJson"
+        set:html={JSON.stringify({ engrams: engramsHeroGraph, meridian: heroGraph })}
+      />
+    </div>
+  </div>
+</section>
+
+<script>
+  function initHeroGraph() {
+    const fig = document.getElementById('heroKnowledgeGraph');
+    const stage = document.getElementById('kgStage');
+    const hub = document.getElementById('kgSchemaHub');
+    const hubTxt = document.getElementById('kgHubSlugTxt');
+    const edgesGroup = document.getElementById('kgEdgesGroup');
+    const nodesGroup = document.getElementById('kgNodesGroup');
+    const knfBadge = document.getElementById('knfBadge');
+    const knfId = document.getElementById('knfId');
+    const knfStats = document.getElementById('knfStats');
+    const knfDesc = document.getElementById('knfDesc');
+    const knfBox = document.getElementById('kgNodeFooter');
+    const jsonEl = document.getElementById('heroGraphsJson');
+    if (!fig || !stage || !hub || !edgesGroup || !nodesGroup || !jsonEl) return;
+
+    const datasets = JSON.parse(jsonEl.textContent || '{}');
+    let activeKey: 'engrams' | 'meridian' = 'engrams';
+    let currentGraph = datasets.engrams;
+
+    const dsBtns = Array.from(fig.querySelectorAll<HTMLButtonElement>('[data-graph-key]'));
+
+    function getSchemaInfo() {
+      return currentGraph.schemas[0];
+    }
+
+    function buildAdjacency() {
+      const adj = new Map<string, Set<string>>();
+      const add = (a: string, b: string) => {
+        if (!adj.has(a)) adj.set(a, new Set());
+        adj.get(a)!.add(b);
+      };
+      for (const e of currentGraph.edges) {
+        add(e.source, e.target);
+        add(e.target, e.source);
+      }
+      return adj;
+    }
+
+    let adj = buildAdjacency();
+
+    function shortenEdge(x1: number, y1: number, x2: number, y2: number, padEnd = 10) {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy) || 1;
+      return {
+        x1,
+        y1,
+        x2: Math.round((x2 - (dx / len) * padEnd) * 10) / 10,
+        y2: Math.round((y2 - (dy / len) * padEnd) * 10) / 10,
+      };
+    }
+
+    function showDefaultSummary() {
+      const sc = getSchemaInfo();
+      fig!.classList.remove('is-schema-hovered', 'is-branch-hovered');
+      hub!.classList.remove('is-active');
+      fig!.querySelectorAll('.kg-node').forEach((el) => el.classList.remove('is-connected', 'is-dimmed'));
+      fig!.querySelectorAll<SVGLineElement>('.kg-edge').forEach((el) => {
+        el.classList.remove('is-connected', 'is-dimmed');
+        el.setAttribute('marker-end', 'url(#kgArrow)');
+      });
+      knfBox?.classList.remove('is-active');
+      if (knfBadge) knfBadge.textContent = 'PLAYBOOK';
+      if (knfId) knfId.textContent = sc.slug;
+      if (knfStats) knfStats.textContent = `${sc.hop1Count} decisions · ${sc.connectedCount} linked items`;
+      if (knfDesc) knfDesc.textContent = sc.statement;
+    }
+
+    function highlightEntireSchema() {
+      const sc = getSchemaInfo();
+      knfBox?.classList.add('is-active');
+      if (knfBadge) knfBadge.textContent = 'PLAYBOOK';
+      if (knfId) knfId.textContent = sc.slug;
+      if (knfStats) knfStats.textContent = `Highlighting all ${sc.connectedCount} linked items`;
+      if (knfDesc) knfDesc.textContent = sc.summary;
+      fig!.classList.add('is-schema-hovered');
+      fig!.classList.remove('is-branch-hovered');
+      hub!.classList.add('is-active');
+      fig!.querySelectorAll('.kg-node').forEach((el) => {
+        el.classList.add('is-connected');
+        el.classList.remove('is-dimmed');
+      });
+      fig!.querySelectorAll<SVGLineElement>('.kg-edge').forEach((el) => {
+        el.classList.add('is-connected');
+        el.classList.remove('is-dimmed');
+        el.setAttribute('marker-end', 'url(#kgArrowActive)');
+      });
+    }
+
+    function highlightNodeBranch(nid: string, nodeEl: SVGGElement) {
+      const sc = getSchemaInfo();
+      fig!.classList.remove('is-schema-hovered');
+      fig!.classList.add('is-branch-hovered');
+      hub!.classList.add('is-active');
+
+      const activeNodes = new Set<string>([sc.key, nid]);
+      for (const nb of adj.get(nid) || []) activeNodes.add(nb);
+
+      fig!.querySelectorAll<SVGGElement>('.kg-node').forEach((el) => {
+        const id = el.dataset.nodeId || '';
+        const on = activeNodes.has(id);
+        el.classList.toggle('is-connected', on);
+        el.classList.toggle('is-dimmed', !on);
+      });
+
+      fig!.querySelectorAll<SVGLineElement>('.kg-edge').forEach((el) => {
+        const s = el.dataset.src || '';
+        const t = el.dataset.tgt || '';
+        const on =
+          s === nid ||
+          t === nid ||
+          (s === sc.key && activeNodes.has(t)) ||
+          (t === sc.key && activeNodes.has(s));
+        el.classList.toggle('is-connected', on);
+        el.classList.toggle('is-dimmed', !on);
+        el.setAttribute('marker-end', on ? 'url(#kgArrowActive)' : 'url(#kgArrow)');
+      });
+
+      knfBox?.classList.add('is-active');
+      const kindMap: Record<string, string> = {
+        decision: 'DECISION',
+        system_pattern: 'RULE',
+        code: 'SOURCE FILE',
+        pr: 'PULL REQUEST',
+        progress_entry: 'PROGRESS LOG',
+      };
+      const rawKind = nodeEl.dataset.kind || 'node';
+      if (knfBadge) knfBadge.textContent = kindMap[rawKind] || rawKind.toUpperCase();
+      if (knfId) knfId.textContent = nodeEl.dataset.label || nid;
+      if (knfStats) {
+        knfStats.textContent = nodeEl.dataset.hop === '1' ? 'Direct member' : 'Linked anchor';
+      }
+      if (knfDesc) knfDesc.textContent = nodeEl.dataset.title || '';
+    }
+
+    function bindNodeEvents() {
+      fig!.querySelectorAll<SVGGElement>('.kg-node[data-node-id]').forEach((nodeEl) => {
+        const nid = nodeEl.dataset.nodeId || '';
+        const activate = (ev: Event) => {
+          ev.stopPropagation();
+          highlightNodeBranch(nid, nodeEl);
+        };
+        nodeEl.addEventListener('mouseover', activate);
+        nodeEl.addEventListener('focus', activate);
+        nodeEl.addEventListener('click', activate);
+        nodeEl.addEventListener('keydown', (ke: KeyboardEvent) => {
+          if (ke.key === 'Enter' || ke.key === ' ') {
+            ke.preventDefault();
+            highlightNodeBranch(nid, nodeEl);
+          }
+        });
+      });
+    }
+
+    function renderGraphDataset(nextKey: 'engrams' | 'meridian') {
+      activeKey = nextKey;
+      currentGraph = datasets[nextKey];
+      if (!currentGraph) return;
+      adj = buildAdjacency();
+
+      const sc = getSchemaInfo();
+      const posById = new Map<string, any>(currentGraph.nodes.map((n: any) => [n.id, n]));
+      if (hubTxt) hubTxt.textContent = sc.slug;
+
+      edgesGroup!.innerHTML = currentGraph.edges
+        .map((e: any) => {
+          const s = posById.get(e.source);
+          const t = posById.get(e.target);
+          if (!s || !t) return '';
+          const seg = shortenEdge(s.x, s.y, t.x, t.y, e.hop === 1 ? 11 : 9);
+          return `<line x1="${seg.x1}" y1="${seg.y1}" x2="${seg.x2}" y2="${seg.y2}" marker-end="url(#kgArrow)" class="kg-edge hop-${e.hop}" data-src="${e.source}" data-tgt="${e.target}" data-hop="${e.hop}" />`;
+        })
+        .join('');
+
+      const escAttr = (v: string) => String(v || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+      nodesGroup!.innerHTML = currentGraph.nodes
+        .filter((n: any) => n.kind !== 'schema')
+        .map((n: any) => {
+          const r = n.minHop === 1 ? 7 : 5.5;
+          const shape =
+            n.kind === 'system_pattern'
+              ? `<polygon points="0,${-(r + 2)} ${r + 2},0 0,${r + 2} ${-(r + 2)},0" class="node-shape" />`
+              : n.kind === 'code'
+                ? `<rect x="${-r}" y="${-r}" width="${r * 2}" height="${r * 2}" rx="1.6" class="node-shape" />`
+                : `<circle r="${r}" class="node-shape" />`;
+          return `<g class="kg-node kind-${n.kind} hop-${n.minHop}" transform="translate(${n.x}, ${n.y})" tabindex="0" role="button" aria-label="${escAttr(n.label)}: ${escAttr(n.title)}" data-node-id="${escAttr(n.id)}" data-hop="${n.minHop}" data-label="${escAttr(n.label)}" data-kind="${escAttr(n.kind)}" data-title="${escAttr(n.title)}"><circle r="15" fill="transparent" />${shape}</g>`;
+        })
+        .join('');
+
+      bindNodeEvents();
+      showDefaultSummary();
+    }
+
+    dsBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = (btn.dataset.graphKey as 'engrams' | 'meridian') || 'engrams';
+        if (k === activeKey) return;
+        dsBtns.forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        renderGraphDataset(k);
+      });
+    });
+
+    hub.addEventListener('mouseover', highlightEntireSchema);
+    hub.addEventListener('focus', highlightEntireSchema);
+    hub.addEventListener('click', highlightEntireSchema);
+    hub.addEventListener('keydown', (ke: KeyboardEvent) => {
+      if (ke.key === 'Enter' || ke.key === ' ') {
+        ke.preventDefault();
+        highlightEntireSchema();
+      }
+    });
+
+    stage.addEventListener('mouseleave', showDefaultSummary);
+    bindNodeEvents();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initHeroGraph);
+  } else {
+    initHeroGraph();
+  }
+</script>
+
+<style>
+  .hero-section {
+    padding: 2.25rem 0 4.25rem;
+  }
+
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 0.96fr 1.14fr;
+    gap: 3rem;
+    align-items: center;
+  }
+
+  .hero-copy-col,
+  .hero-viz-col {
+    min-width: 0;
+  }
+
+  @media (max-width: 1020px) {
+    .hero-section {
+      padding: 1.25rem 0 3rem;
+    }
+    .hero-grid {
+      grid-template-columns: 1fr;
+      gap: 2.25rem;
+    }
+  }
+
+  .hero-title {
+    font-size: clamp(2.35rem, 4.1vw, 3.3rem);
+    font-weight: 900;
+    line-height: 1.09;
+    letter-spacing: -0.03em;
+    color: var(--c-night);
+    margin: 0 0 1.2rem;
+  }
+
+  .hero-title .accent {
+    color: var(--c-burgundy);
+    display: block;
+  }
+
+  .hero-lede {
+    font-size: 1.1rem;
+    line-height: 1.65;
+    color: var(--c-slate);
+    margin: 0 0 1.85rem;
+    max-width: 33rem;
+  }
+
+  .hero-actions {
+    display: flex;
+    align-items: center;
+    gap: 1.4rem;
+    flex-wrap: wrap;
+  }
+
+  .hero-link {
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--c-slate);
+    text-decoration: none;
+    border-bottom: 1.5px solid #d5d9e2;
+    padding-bottom: 2px;
+    transition: color 0.15s, border-color 0.15s;
+  }
+
+  .hero-link:hover {
+    color: var(--c-burgundy);
+    border-color: var(--c-burgundy);
+  }
+
+  /* ── Calm Directed Graph Card ── */
+  .kg-card {
+    margin: 0;
+    background: #ffffff;
+    border: 1px solid #e2e5ec;
+    border-radius: 8px;
+    box-shadow: 0 14px 38px rgba(27, 32, 33, 0.06);
+    overflow: hidden;
+  }
+
+  .kg-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    padding: 0.65rem 1.1rem;
+    background: #f8f9fb;
+    border-bottom: 1px solid #e6e8ee;
+  }
+
+  .kg-legend {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    font-weight: 700;
+    color: var(--c-slate);
+  }
+
+  .lg-hex { font-style: normal; color: var(--c-burgundy); font-weight: 900; }
+  .lg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c-burgundy); vertical-align: middle; }
+  .lg-sq { display: inline-block; width: 7px; height: 7px; background: var(--c-slate); border-radius: 1px; vertical-align: middle; }
+
+  .kg-switch {
+    display: flex;
+    gap: 0.25rem;
+  }
+
+  .kg-sw-btn {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.24rem 0.55rem;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--c-slate);
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .kg-sw-btn:hover {
+    color: var(--c-burgundy);
+  }
+
+  .kg-sw-btn.is-active {
+    background: var(--c-burgundy);
+    border-color: var(--c-burgundy);
+    color: #ffffff;
+  }
+
+  .kg-stage {
+    background: #ffffff;
+  }
+
+  .kg-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  :global(.kg-edge) {
+    stroke: rgba(48, 52, 63, 0.22);
+    stroke-width: 1.25;
+    transition: stroke 0.2s ease, stroke-width 0.2s ease, opacity 0.2s ease;
+  }
+
+  :global(.kg-edge.hop-1) {
+    stroke: rgba(137, 2, 62, 0.26);
+    stroke-width: 1.45;
+  }
+
+  :global(.kg-edge.is-dimmed) { opacity: 0.1; }
+  :global(.kg-edge.is-connected) { stroke: var(--c-rose); stroke-width: 1.85; opacity: 0.95; }
+  :global(.kg-edge.hop-1.is-connected) { stroke: var(--c-burgundy); stroke-width: 2.3; opacity: 1; }
+
+  :global(.kg-node) {
+    cursor: pointer;
+    opacity: 0.86;
+    outline: none;
+    transition: opacity 0.2s ease;
+  }
+
+  :global(.kg-node:focus-visible .node-shape) {
+    stroke: var(--c-burgundy);
+    stroke-width: 2.6;
+  }
+
+  :global(.kg-node .node-shape) {
+    stroke: #ffffff;
+    stroke-width: 1.4;
+    transition: transform 0.18s ease, stroke 0.18s ease;
+  }
+
+  :global(.kg-node.kind-decision .node-shape) { fill: var(--c-rose); }
+  :global(.kg-node.hop-1.kind-decision .node-shape) { fill: var(--c-burgundy); }
+  :global(.kg-node.kind-system_pattern .node-shape) { fill: var(--c-night); }
+  :global(.kg-node.kind-code .node-shape) { fill: var(--c-slate); }
+  :global(.kg-node.kind-pr .node-shape) { fill: #b04169; }
+  :global(.kg-node.kind-progress_entry .node-shape) { fill: #c96b8b; }
+
+  :global(.kg-node.is-dimmed) { opacity: 0.18; }
+  :global(.kg-node.is-connected) { opacity: 1; }
+  :global(.kg-node.is-connected .node-shape) {
+    stroke: var(--c-burgundy);
+    stroke-width: 2.2;
+    transform: scale(1.22);
+  }
+
+  .kg-schema-hub { cursor: pointer; outline: none; }
+  .hub-glow { opacity: 0.55; transition: opacity 0.22s ease; }
+  .kg-schema-hub.is-active .hub-glow, .kg-schema-hub:hover .hub-glow { opacity: 1; }
+  .hub-ring { fill: #ffffff; stroke: var(--c-rose); stroke-width: 2.2; transition: stroke 0.18s ease; }
+  .hub-hex { fill: var(--c-burgundy); stroke: #ffffff; stroke-width: 1.6; }
+  .kg-schema-hub.is-active .hub-ring, .kg-schema-hub:hover .hub-ring { stroke: var(--c-burgundy); stroke-width: 3.2; }
+  .hub-glyph { font-family: var(--font-mono); font-size: 13px; font-weight: 900; fill: #ffffff; pointer-events: none; }
+  .hub-plate-bg { fill: rgba(255, 255, 255, 0.96); stroke: #d5d9e2; stroke-width: 1.2; transition: fill 0.15s ease, stroke 0.15s ease; }
+  .hub-plate-txt { font-family: var(--font-mono); font-size: 10.5px; font-weight: 800; fill: var(--c-night); pointer-events: none; }
+  .kg-schema-hub.is-active .hub-plate-bg, .kg-schema-hub:hover .hub-plate-bg { fill: var(--c-burgundy); stroke: var(--c-burgundy); }
+  .kg-schema-hub.is-active .hub-plate-txt, .kg-schema-hub:hover .hub-plate-txt { fill: #ffffff; }
+
+  .kg-footer {
+    background: #f8f9fb;
+    border-top: 1px solid #e6e8ee;
+    padding: 0.85rem 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    transition: background 0.15s ease;
+  }
+
+  .kg-footer.is-active {
+    background: #fff8f9;
+  }
+
+  .kgf-top {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .kgf-badge {
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: #ffffff;
+    background: var(--c-burgundy);
+    padding: 0.12rem 0.45rem;
+    border-radius: 3px;
+  }
+
+  .kgf-id {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--c-night);
+    background: #ffffff;
+    border: 1px solid #e2e5ec;
+    padding: 0.08rem 0.42rem;
+    border-radius: 3px;
+  }
+
+  .kgf-stats {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--c-slate);
+  }
+
+  .kgf-desc {
+    margin: 0;
+    font-size: 0.84rem;
+    line-height: 1.48;
+    min-height: 2.6em;
+    color: var(--c-slate);
+    overflow-wrap: anywhere;
+  }
+</style>

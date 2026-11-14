@@ -24,16 +24,16 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
           <td>Surfaces context at session start, unprompted (<code>engrams prime</code>).</td>
         </tr>
         <tr>
-          <td>Answers exactly what you asked — nothing more.</td>
-          <td>Answers what you <em>should</em> have asked: the decision behind the file you're about to edit (<code>engrams relevant</code>).</td>
+          <td>Answers only the exact keyword you searched.</td>
+          <td>Intercepts edits with the playbook and decisions behind the file you're touching (<code>engrams advise &lt;paths&gt;</code>).</td>
         </tr>
         <tr>
-          <td>Stores records; meaning is your problem.</td>
-          <td>Stores reasoning: decisions linked by <code>refines</code>, <code>extends</code>, <code>supersedes</code>, <code>depends_on</code>.</td>
+          <td>Stores isolated records; synthesis is your problem.</td>
+          <td>Groups recurring decisions into human-confirmed playbooks (<strong>Schemas</strong>) and tracks <code>supersedes</code> / <code>depends_on</code> lineage.</td>
         </tr>
         <tr>
-          <td>Lets you repeat a settled debate.</td>
-          <td>Enforces registered patterns against your staged code (<code>engrams check --staged</code>).</td>
+          <td>Lets your AI repeat a settled mistake.</td>
+          <td>Enforces registered regex and AST checks against staged code (<code>engrams check --staged</code>).</td>
         </tr>
       </tbody>
     </table>
@@ -78,20 +78,13 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
     </div>
   </div>
 
-  <div class="dark graph-showcase reveal">
+  <div class="card graph-showcase reveal">
     <div class="graph-head">
+      <span class="eyebrow">DOGFOODED ON ENGRAMS-CLI (v0.17.0)</span>
       <h2>The architecture memory an advisor reasons over</h2>
-      <p class="muted">
-        Real feature work on this repository: 142 memories (69 decisions, 6 patterns, 67 progress
-        entries) connected by 62 reasoning links, anchoring 81 code nodes across 1,273 edges.
-        Cognitive schemas cluster these lower-level memories into active concepts so your AI
-        can anticipate needs instead of just fetching individual records.
+      <p>
+        Real feature work on this repository: <strong>318 graph nodes</strong> and <strong>808 edges</strong> connecting architectural decisions, machine-checkable Rust standards, code files, and <strong>3 human-confirmed Schemas</strong> (<code>performance-rules</code>, <code>what-to-build-next</code>, and <code>graph-ontology-and-rebuild</code>). Explore these exact specimens interactively in the <a href="/atlas">Knowledge Atlas ↗</a>.
       </p>
-      <div class="graph-legend">
-        <span class="key"><span class="dot dot-decision"></span> decision — a choice and its rationale</span>
-        <span class="key"><span class="dot dot-pattern"></span> pattern — an enforceable standard</span>
-        <span class="key"><span class="dot dot-progress"></span> progress — work that happened</span>
-      </div>
     </div>
   </div>
 

@@ -1,0 +1,516 @@
+---
+import plumesData from '../../../public/data/schema-plumes.json';
+
+const { plumes } = plumesData;
+
+// Compute 2D radial constellation positions for each of the 4 real cluster-to-schema archetypes
+// (Replacing Goodfire's neuron funnels with genuine 2D cluster graphs!)
+function layoutClusterConstellation(pl: any) {
+  const isTwin = pl.lanes.length === 2 && pl.id === 'twin-split';
+  const hasContrary = pl.id === 'contrary-bounded';
+  const isProposed = pl.status === 'proposed';
+
+  const hubs = isTwin
+    ? [
+        { lane: 0, x: 74, y: 98, label: 'component-contract', status: 'confirmed' },
+        { lane: 1, x: 156, y: 98, label: 'overlay-a11y', status: 'confirmed' },
+      ]
+    : [
+        {
+          lane: 0,
+          x: hasContrary ? 98 : 115,
+          y: 102,
+          label: isProposed ? 'Proposal #6' : pl.lanes[0].name,
+          status: pl.status,
+        },
+      ];
+
+  const childDots = pl.dots.filter((d: any) => d.kind !== 'schema' && d.kind !== 'proposal');
+  const positionedNodes: any[] = [];
+  const edges: any[] = [];
+  const posById = new Map<string, { x: number; y: number; lane?: number }>();
+  if (isTwin) {
+    posById.set('schema:6', { x: hubs[0].x, y: hubs[0].y, lane: 0 });
+    posById.set('schema:7', { x: hubs[1].x, y: hubs[1].y, lane: 1 });
+  } else {
+    const apex = pl.dots.find((d: any) => d.kind === 'schema' || d.kind === 'proposal');
+    if (apex) posById.set(apex.id, { x: hubs[0].x, y: hubs[0].y, lane: 0 });
+  }
+
+  childDots.forEach((d: any, idx: number) => {
+    if (d.kind === 'contrary') {
+      const cx = 192;
+      const cy = 54;
+      positionedNodes.push({ ...d, x: cx, y: cy, isQuarantined: true });
+      posById.set(d.id, { x: cx, y: cy, lane: 1 });
+      return;
+    }
+
+    const hub = isTwin ? hubs[d.lane % hubs.length] : hubs[0];
+    const total = Math.max(1, childDots.length);
+    const angle = (idx / total) * Math.PI * 2 - Math.PI / 2 + (isTwin ? d.lane * 0.45 : 0);
+    const radius =
+      d.kind === 'code'
+        ? 68
+        : d.kind === 'system_pattern'
+          ? 44
+          : 54;
+    const rawX = hub.x + Math.cos(angle) * (isTwin ? radius * 0.78 : radius);
+    const rawY = hub.y + Math.sin(angle) * radius * 0.82;
+    const x = Math.max(18, Math.min(212, rawX));
+    const y = Math.max(20, Math.min(190, rawY));
+
+    positionedNodes.push({ ...d, x, y, isQuarantined: false });
+    posById.set(d.id, { x, y, lane: d.lane });
+  });
+
+  for (const re of pl.edges || []) {
+    const s = posById.get(re.source);
+    const t = posById.get(re.target);
+    if (!s || !t) continue;
+    const isHubLink = re.rel === 'has_member' || re.rel === 'proposed_member';
+    const isContrary = re.rel === 'contrary_boundary';
+    edges.push({
+      x1: s.x,
+      y1: s.y,
+      x2: t.x,
+      y2: t.y,
+      dashed: isProposed || isContrary,
+      contrary: isContrary,
+      chord: !isHubLink && !isContrary,
+      lane: t.lane ?? s.lane ?? 0,
+    });
+  }
+
+  return { hubs, positionedNodes, edges, hasContrary, isProposed };
+}
+---
+
+<div class="constellations-widget" id="schemaPlumesWidget">
+  <div class="cw-instruction">
+    <span>Click, tap, or hover any node in the four real cluster shapes below to inspect the underlying decision, standard, source file, or exception.</span>
+    <div class="cw-legend">
+      <span><i class="cw-hex">⬡</i> Confirmed Playbook</span>
+      <span><i class="cw-dot dot-pattern"></i> Standard</span>
+      <span><i class="cw-dot dot-decision"></i> Decision</span>
+      <span><i class="cw-dot dot-code"></i> Source File</span>
+    </div>
+  </div>
+
+  <!-- 4-Column 2D Cluster-to-Schema Constellations -->
+  <div class="cw-grid">
+    {plumes.map((pl) => {
+      const { hubs, positionedNodes, edges, hasContrary, isProposed } = layoutClusterConstellation(pl);
+      const apexDot = pl.dots[0];
+
+      return (
+        <article class="cw-card">
+          <header class="cwc-head">
+            <span class="cwc-archetype">{pl.archetype}</span>
+            <h3 class="cwc-sub">{pl.subtitle}</h3>
+            <p class="cwc-cap">{pl.caption}</p>
+          </header>
+
+          <div class="cwc-svg-wrap">
+            <svg viewBox="0 0 230 210" class="cwc-svg" aria-label={pl.archetype}>
+              <!-- Cluster boundary halo -->
+              <ellipse
+                cx={hasContrary ? 98 : 115}
+                cy="102"
+                rx={hasContrary ? 74 : 88}
+                ry="74"
+                fill="rgba(255, 217, 218, 0.22)"
+                stroke="#f2c4ca"
+                stroke-width="1"
+                stroke-dasharray={isProposed ? '4 3' : undefined}
+              />
+
+              {hasContrary && (
+                <g>
+                  <circle
+                    cx="192"
+                    cy="54"
+                    r="20"
+                    fill="rgba(48, 52, 63, 0.06)"
+                    stroke="#30343f"
+                    stroke-width="1.1"
+                    stroke-dasharray="3 2"
+                  />
+                  <text x="192" y="28" text-anchor="middle" class="quarantine-lbl">exception</text>
+                </g>
+              )}
+
+              <!-- Connecting Graph Edges -->
+              {edges.map((ed) => (
+                <line
+                  x1={ed.x1.toFixed(1)}
+                  y1={ed.y1.toFixed(1)}
+                  x2={ed.x2.toFixed(1)}
+                  y2={ed.y2.toFixed(1)}
+                  class={`cw-edge ${ed.chord ? 'is-chord' : ''} ${ed.contrary ? 'is-contrary' : ''} ${ed.lane === 1 ? 'lane-alt' : ''}`}
+                  stroke-dasharray={ed.dashed ? '3 2.5' : undefined}
+                />
+              ))}
+
+              <!-- Connected Member & Anchor Nodes -->
+              {positionedNodes.map((d) => {
+                const r = d.kind === 'system_pattern' || d.kind === 'contrary' ? 4.6 : d.kind === 'decision' ? 4.2 : 3.4;
+                return (
+                  <circle
+                    cx={d.x.toFixed(1)}
+                    cy={d.y.toFixed(1)}
+                    r={r}
+                    tabindex="0"
+                    class={`cw-node kind-${d.kind}`}
+                    data-label={d.label}
+                    data-kind={d.kind}
+                    data-detail={d.detail}
+                  />
+                );
+              })}
+
+              <!-- Central Schema / Proposal Hub(s) -->
+              {hubs.map((h, hIdx) => (
+                <g
+                  class={`cw-hub ${h.status === 'proposed' ? 'is-proposed' : ''} ${hIdx === 1 ? 'is-rose' : ''}`}
+                  tabindex="0"
+                  data-label={pl.subtitle}
+                  data-kind={h.status === 'proposed' ? 'proposal' : 'schema'}
+                  data-detail={apexDot?.detail || pl.caption}
+                >
+                  <circle cx={h.x} cy={h.y} r="13" class="cw-hub-circle" />
+                  <text x={h.x} y={h.y + 3.8} text-anchor="middle" class="cw-hub-glyph">
+                    {h.status === 'proposed' ? '?' : '⬡'}
+                  </text>
+                </g>
+              ))}
+            </svg>
+          </div>
+
+          <footer class="cwc-lanes">
+            {pl.lanes.map((ln: any) => (
+              <div class="cwc-lane-row">
+                <span class={`lane-swatch swatch-${ln.colorRole}`}></span>
+                <span class="lane-pct">{ln.countLabel || `${ln.sharePct}%`}</span>
+                <code class="lane-name">{ln.name}</code>
+              </div>
+            ))}
+          </footer>
+        </article>
+      );
+    })}
+  </div>
+
+  <!-- Live Node Readout Bar -->
+  <div class="cw-readout" id="plumeReadout" aria-live="polite">
+    <span class="pr-badge" id="prBadge">CONFIRMED PLAYBOOK</span>
+    <code class="pr-id" id="prId">scheduling-write-convergence</code>
+    <p class="pr-detail" id="prDetail">
+      {plumes[0].dots[0].detail}
+    </p>
+  </div>
+</div>
+
+<script>
+  function initClusterConstellations() {
+    const widget = document.getElementById('schemaPlumesWidget');
+    if (!widget) return;
+    const badge = document.getElementById('prBadge');
+    const idEl = document.getElementById('prId');
+    const detailEl = document.getElementById('prDetail');
+
+    const interactiveEls = Array.from(
+      widget.querySelectorAll<SVGElement>('.cw-node, .cw-hub'),
+    );
+    interactiveEls.forEach((el) => {
+      const show = () => {
+        interactiveEls.forEach((d) => d.classList.remove('is-active'));
+        el.classList.add('is-active');
+        if (badge) badge.textContent = (el.dataset.kind || 'node').replace('_', ' ').toUpperCase();
+        if (idEl) idEl.textContent = el.dataset.label || '';
+        if (detailEl) detailEl.textContent = el.dataset.detail || '';
+      };
+      el.addEventListener('mouseover', show);
+      el.addEventListener('focus', show);
+      el.addEventListener('click', show);
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initClusterConstellations);
+  } else {
+    initClusterConstellations();
+  }
+</script>
+
+<style>
+  .constellations-widget {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .cw-instruction {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    font-size: 0.86rem;
+    color: var(--c-slate);
+    background: var(--c-surface-subtle);
+    border: 1px solid var(--c-border);
+    padding: 0.75rem 1.1rem;
+    border-radius: 2px;
+  }
+
+  .cw-legend {
+    display: flex;
+    gap: 0.9rem;
+    flex-wrap: wrap;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--c-night);
+  }
+
+  .cw-hex {
+    font-style: normal;
+    color: var(--c-burgundy);
+    font-weight: 900;
+  }
+
+  .cw-dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    margin-right: 0.25rem;
+    vertical-align: middle;
+  }
+  .dot-pattern { background: var(--c-night); }
+  .dot-decision { background: var(--c-rose); }
+  .dot-code { background: #7a8194; }
+
+  .cw-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1rem;
+  }
+
+  @media (max-width: 1080px) {
+    .cw-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
+  @media (max-width: 580px) {
+    .cw-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .cw-card {
+    min-width: 0;
+    background: #ffffff;
+    border: 1.5px solid var(--c-border);
+    border-radius: 2px;
+    padding: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    box-shadow: 0 4px 14px rgba(27, 32, 33, 0.04);
+  }
+
+  .cwc-archetype {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--c-burgundy);
+    margin-bottom: 0.2rem;
+  }
+
+  .cwc-sub {
+    font-size: 0.95rem;
+    font-weight: 900;
+    color: var(--c-night);
+    margin: 0 0 0.35rem;
+    line-height: 1.25;
+  }
+
+  .cwc-cap {
+    font-size: 0.8rem;
+    line-height: 1.48;
+    color: var(--c-slate);
+    margin: 0 0 0.75rem;
+  }
+
+  .cwc-svg-wrap {
+    background: #fffcfc;
+    border: 1px solid var(--c-border);
+    border-radius: 2px;
+    padding: 0.25rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .cwc-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .quarantine-lbl {
+    font-family: var(--font-mono);
+    font-size: 8px;
+    font-weight: 800;
+    fill: var(--c-slate);
+  }
+
+  .cw-edge {
+    stroke: rgba(137, 2, 62, 0.34);
+    stroke-width: 1.3;
+  }
+
+  .cw-edge.lane-alt {
+    stroke: rgba(234, 99, 140, 0.48);
+  }
+
+  .cw-edge.is-chord {
+    stroke: rgba(48, 52, 63, 0.16);
+    stroke-width: 0.9;
+  }
+
+  .cw-edge.is-contrary {
+    stroke: var(--c-slate);
+    stroke-width: 1.2;
+  }
+
+  .cw-node {
+    cursor: pointer;
+    stroke: #ffffff;
+    stroke-width: 1.2;
+    transition: stroke-width 0.15s;
+  }
+
+  .cw-node.kind-system_pattern { fill: var(--c-night); }
+  .cw-node.kind-contrary { fill: var(--c-slate); }
+  .cw-node.kind-decision { fill: var(--c-rose); }
+  .cw-node.kind-code { fill: #7a8194; }
+
+  .cw-node:hover,
+  .cw-node.is-active {
+    stroke: var(--c-burgundy);
+    stroke-width: 2.5;
+  }
+
+  .cw-hub {
+    cursor: pointer;
+  }
+
+  .cw-hub-circle {
+    fill: var(--c-burgundy);
+    stroke: #ffffff;
+    stroke-width: 2;
+  }
+
+  .cw-hub.is-rose .cw-hub-circle {
+    fill: var(--c-rose);
+  }
+
+  .cw-hub.is-proposed .cw-hub-circle {
+    fill: #fff0f3;
+    stroke: var(--c-rose);
+    stroke-dasharray: 3 2;
+  }
+
+  .cw-hub-glyph {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 900;
+    fill: #ffffff;
+    pointer-events: none;
+  }
+
+  .cw-hub.is-proposed .cw-hub-glyph {
+    fill: var(--c-burgundy);
+  }
+
+  .cwc-lanes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .cwc-lane-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.75rem;
+  }
+
+  .lane-swatch {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+  .swatch-burgundy { background: var(--c-burgundy); }
+  .swatch-rose { background: var(--c-rose); }
+  .swatch-slate { background: var(--c-slate); }
+  .swatch-dashed-rose { background: #ffd9da; border: 1px dashed var(--c-rose); }
+
+  .lane-pct {
+    font-family: var(--font-mono);
+    font-weight: 800;
+    color: var(--c-night);
+  }
+
+  .lane-name {
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
+    color: var(--c-burgundy);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cw-readout {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    background: #fff8f9;
+    border: 1.5px solid var(--c-rose);
+    padding: 0.9rem 1.2rem;
+    border-radius: 2px;
+  }
+
+  .pr-badge {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    background: var(--c-burgundy);
+    color: #ffffff;
+    padding: 0.15rem 0.5rem;
+    border-radius: 2px;
+  }
+
+  .pr-id {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    font-weight: 900;
+    color: var(--c-burgundy);
+  }
+
+  .pr-detail {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--c-night);
+    line-height: 1.5;
+    flex: 1;
+    min-width: 240px;
+  }
+</style>

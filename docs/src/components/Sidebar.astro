@@ -3,25 +3,20 @@ const currentPath = Astro.url.pathname;
 
 const nav = [
   {
-    section: 'Getting Started',
+    section: 'Start Here',
     items: [
       { label: 'Introduction',     href: '/docs/getting-started' },
       { label: 'Installation',     href: '/docs/installation' },
-      { label: 'Quick Start',      href: '/docs/quick-start' },
+      { label: '5-Minute Quick Start', href: '/docs/quick-start' },
     ],
   },
   {
-    section: 'Cognitive Schemas',
+    section: 'The Advisor & Schemas',
     items: [
-      { label: 'Overview & Theory', href: '/docs/guide/cognitive-schemas' },
-    ],
-  },
-  {
-    section: 'The Advisor',
-    items: [
-      { label: 'What is an Advisor?', href: '/docs/advisor/overview' },
-      { label: 'How Memory Matures',  href: '/docs/advisor/maturity' },
-      { label: 'The Advisor Loop',    href: '/docs/advisor/loop' },
+      { label: 'Schemas (Mental Models)', href: '/docs/guide/cognitive-schemas' },
+      { label: 'What is an Advisor?',     href: '/docs/advisor/overview' },
+      { label: 'The Advisor Loop',        href: '/docs/advisor/loop' },
+      { label: 'How Memory Matures',      href: '/docs/advisor/maturity' },
     ],
   },
   {
@@ -156,12 +151,11 @@ function isActive(href: string) {
   }
 
   .nav-item.active {
-    background: rgba(86, 203, 249, .12);
-    color: #1a6fa0;
-    font-weight: 600;
-    border-left-color: var(--sky-aqua);
+    background: #fff0f3;
+    color: var(--color-burgundy);
+    font-weight: 700;
+    border-left-color: var(--color-burgundy);
   }
-
   .sidebar-footer {
     padding: 1rem;
     border-top: 1px solid var(--color-border);

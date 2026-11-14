@@ -1,34 +1,28 @@
 ---
 const navItems = [
-  { label: 'Schemas',  href: '/docs/guide/cognitive-schemas' },
-  { label: 'Docs',     href: '/docs/getting-started' },
-  { label: 'GitHub',   href: 'https://github.com/stevebrownlee/engrams-cli', external: true },
+  { label: 'Overview',    href: '/' },
+  { label: 'Quick Start', href: '/docs/quick-start' },
+  { label: 'Schemas',     href: '/docs/guide/cognitive-schemas' },
+  { label: 'Docs',        href: '/docs/getting-started' },
+  { label: 'Atlas ↗',     href: '/atlas', highlight: true },
 ];
 ---
 
 <header class="site-header">
   <div class="header-inner">
-    <!-- Logo -->
-    <a href="/" class="logo" aria-label="Engrams home">
-      <img src="/engram.png" alt="" class="logo-img" aria-hidden="true" />
-      <span class="logo-text">Engrams</span>
+    <a href="/" class="brand" aria-label="Engrams home">
+      <span class="glyph">⬡</span>
+      <span class="name">ENGRAMS</span>
+      <span class="version">v{__APP_VERSION__}</span>
     </a>
 
-    <!-- Nav -->
     <nav class="header-nav" aria-label="Main navigation">
       {navItems.map(item => (
         <a
           href={item.href}
-          class="nav-link"
-          target={item.external ? '_blank' : undefined}
-          rel={item.external ? 'noopener noreferrer' : undefined}
+          class={`nav-link ${item.highlight ? 'is-highlight' : ''}`}
         >
           {item.label}
-          {item.external && (
-            <svg class="ext-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-              <path d="M2 2h8M10 2v8M10 2L4 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          )}
         </a>
       ))}
       <a
@@ -36,128 +30,149 @@ const navItems = [
         class="nav-cta"
         target="_blank"
         rel="noopener noreferrer"
-        aria-label="Star on GitHub"
+        aria-label="View and star Engrams on GitHub"
       >
-        Star
+        ★ GitHub ↗
       </a>
     </nav>
 
-    <!-- Mobile menu button -->
-    <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle mobile menu" aria-expanded="false">
+    <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle documentation menu" aria-controls="sidebar" aria-expanded="false">
       <span></span><span></span><span></span>
     </button>
   </div>
 </header>
+
+<script>
+  const menuBtn = document.getElementById('mobileMenuBtn');
+  const sidebar = document.getElementById('sidebar');
+  const closeMobileMenu = () => {
+    sidebar?.classList.remove('open');
+    menuBtn?.setAttribute('aria-expanded', 'false');
+  };
+  menuBtn?.addEventListener('click', () => {
+    const isOpen = sidebar?.classList.toggle('open');
+    menuBtn.setAttribute('aria-expanded', String(Boolean(isOpen)));
+  });
+  sidebar?.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeMobileMenu));
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 768) closeMobileMenu();
+  });
+</script>
 
 <style>
   .site-header {
     position: fixed;
     top: 0; left: 0; right: 0;
     height: var(--header-height);
-    background: rgba(255, 255, 255, 0.92);
-    backdrop-filter: blur(10px);
-    border-bottom: 1px solid var(--color-border);
+    background: rgba(255, 255, 255, 0.95);
+    backdrop-filter: blur(8px);
+    border-bottom: 1.5px solid var(--color-border);
     z-index: 100;
-    box-shadow: var(--shadow-sm);
   }
 
   .header-inner {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     height: 100%;
     padding: 0 1.5rem;
     gap: 1rem;
-    max-width: 1400px;
+    max-width: 1320px;
     margin: 0 auto;
   }
 
-  /* Logo */
-  .logo {
+  .brand {
     display: flex;
-    align-items: center;
-    gap: .45rem;
+    align-items: baseline;
+    gap: 0.42rem;
     text-decoration: none;
+    color: var(--color-night);
     flex-shrink: 0;
   }
-  .logo-img {
-    /* Fit the image to the navbar height with comfortable padding */
-    height: calc(var(--header-height) - 20px);
-    width: auto;
-    display: block;
-    object-fit: contain;
+  .brand:hover { text-decoration: none; }
+  .glyph {
+    color: var(--color-burgundy);
+    font-size: 1.15rem;
+    font-weight: 900;
   }
-  .logo-text {
-    font-size: 1.1rem;
-    font-weight: 700;
-    color: var(--color-text);
-    letter-spacing: -.02em;
-  }
-  .logo:hover .logo-text { color: var(--color-link); }
-
-  kbd {
+  .name {
     font-family: var(--font-mono);
-    font-size: .7rem;
-    background: var(--lavender);
-    border: 1px solid var(--color-border);
-    border-radius: 4px;
-    padding: .1em .35em;
-    color: var(--color-text-muted);
+    font-weight: 900;
+    font-size: 1.02rem;
+    letter-spacing: 0.05em;
+    color: var(--color-night);
+  }
+  .version {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--color-rose);
+    font-weight: 700;
   }
 
-  /* Nav */
   .header-nav {
     display: flex;
     align-items: center;
-    gap: .25rem;
+    gap: 0.35rem;
     margin-left: auto;
     flex-shrink: 0;
   }
   .nav-link {
-    display: flex;
-    align-items: center;
-    gap: .2rem;
-    padding: .35rem .65rem;
-    border-radius: var(--radius-sm);
-    font-size: .875rem;
-    font-weight: 500;
-    color: var(--color-text-muted);
+    padding: 0.38rem 0.68rem;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--color-slate);
     text-decoration: none;
-    transition: background .15s, color .15s;
+    transition: background 0.15s, color 0.15s;
   }
-  .nav-link:hover { background: var(--lavender); color: var(--color-text); text-decoration: none; }
-  .ext-icon { width: 9px; height: 9px; opacity: .5; }
+  .nav-link:hover {
+    background: var(--lavender);
+    color: var(--color-burgundy);
+    text-decoration: none;
+  }
+  .nav-link.is-highlight {
+    color: var(--color-burgundy);
+    font-weight: 800;
+  }
 
   .nav-cta {
-    margin-left: .5rem;
-    padding: .35rem .9rem;
-    background: linear-gradient(135deg, var(--sky-aqua), var(--maya-blue));
-    color: #fff;
-    font-size: .8125rem;
-    font-weight: 600;
-    border-radius: var(--radius-md);
+    margin-left: 0.45rem;
+    padding: 0.4rem 0.85rem;
+    background: var(--color-burgundy);
+    color: #ffffff;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 800;
+    border-radius: 2px;
+    border: 1.5px solid var(--color-burgundy);
     text-decoration: none;
-    transition: opacity .15s, transform .1s;
-    box-shadow: 0 2px 8px rgba(86,203,249,.35);
+    transition: background 0.15s, border-color 0.15s;
   }
-  .nav-cta:hover { opacity: .9; transform: translateY(-1px); text-decoration: none; }
+  .nav-cta:hover {
+    background: #6a0130;
+    border-color: #6a0130;
+    color: #ffffff;
+    text-decoration: none;
+  }
 
-  /* Mobile */
   .mobile-menu-btn {
     display: none;
     flex-direction: column;
     gap: 4px;
     background: transparent;
-    border: none;
+    border: 1px solid var(--color-border);
+    border-radius: 2px;
     cursor: pointer;
-    padding: .4rem;
+    padding: 0.45rem;
     margin-left: auto;
   }
   .mobile-menu-btn span {
     display: block;
-    width: 20px; height: 2px;
-    background: var(--color-text-muted);
-    border-radius: 2px;
-    transition: .2s;
+    width: 18px;
+    height: 2px;
+    background: var(--color-night);
+    border-radius: 1px;
   }
 
   @media (max-width: 768px) {

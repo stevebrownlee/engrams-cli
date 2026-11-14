@@ -3,34 +3,25 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 ---
 
 <DocsLayout title="Introduction" description="Engrams is an advisor that compounds: persistent project memory that grows from fetching into anticipating.">
-  <div class="intro-logo">
-    <img src="/engram.png" alt="Engrams logo" />
-  </div>
   <h1>Introduction</h1>
   <p class="lead">
-    Engrams turns your AI coding assistant into an <strong>advisor that compounds using Cognitive Schemas</strong>. Instead of
-    forgetting everything between sessions and burning 50,000 tokens defensively reading source files, your AI leverages
-    compact mental models that package your project's decisions, patterns, and code topology into actionable operational rules.
-    Before touching code, your AI knows the rules, contracts, and conventions upfront.
+    Engrams gives your AI coding assistant <strong>persistent project memory that compounds into reusable playbooks (called Schemas)</strong>.
+    Instead of starting every chat blank and burning 15,000+ tokens defensively reading source files, your AI receives the exact architecture rules, interface contracts, and checks for a file right before it writes code.
   </p>
 
   <div class="callout tip">
     <strong>Just want to dive in?</strong>
-    Skip straight to <a href="/docs/installation">Installation</a> or the
-    <a href="/docs/quick-start">Quick Start guide</a>.
+    Skip straight to <a href="/docs/installation">Installation</a> or the{' '}
+    <a href="/docs/quick-start">5-Minute Quick Start</a>.
   </div>
 
-  <h2>Why Cognitive Schemas?</h2>
+  <h2>Why Playbooks (Schemas)?</h2>
   <p>
-    Have you ever had to remind your AI assistant — again — that your project uses a
-    specific framework, or that you already decided on a certain database pattern? AI coding
-    tools are powerful, but they start every conversation with a blank slate.
+    Have you ever had to remind your AI assistant—again—that your project already settled on a database pattern, error format, or folder boundary? AI coding tools are capable, yet every new session starts with amnesia.
   </p>
   <p>
-    Traditional approaches either dump massive prompts into context (burning thousands of tokens)
-    or search for isolated facts. But human senior engineers don't re-read the entire company manual before writing code.
-    They rely on <strong>mental models</strong>: <em>"When I edit database code, I borrow parameters and avoid throwaway collections."</em>
-    Engrams gives your AI that exact expert intuition through <strong>Cognitive Schemas</strong>.
+    Traditional workarounds either stuff giant Markdown files into every prompt (wasting tokens and diluting model focus) or search isolated notes after the fact. Senior engineers work differently—they rely on <strong>mental models</strong>: <em>"When I edit database code, I borrow SQL parameters and avoid throwaway collections."</em>{' '}
+    Engrams gives your AI that same reflex through human-confirmed <strong>Schemas</strong>.
   </p>
   <h3>The Problem: Context Window Bloat & Fragile Servers</h3>
   <p>
@@ -65,14 +56,13 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 
   <h4>2. Universal Compatibility</h4>
   <p>
-    Any AI agent or tool with the ability to run shell commands in the workspace can use Engrams. You don't need editor-specific MCP client integrations. It works seamlessly in:
+    Any AI coding tool that can run terminal commands works with Engrams out of the box—no editor-specific extensions required:
   </p>
   <ul>
-    <li><strong>Codex</strong></li>
-    <li><strong>Cursor</strong></li>
-    <li><strong>omp</strong></li>
-    <li><strong>Claude Code</strong></li>
-    <li><strong>Hermes</strong></li>
+    <li><strong>Claude Code</strong> (<code>CLAUDE.md</code>)</li>
+    <li><strong>Codex &amp; omp</strong> (<code>AGENTS.md</code> + optional <code>engrams install --harness omp</code>)</li>
+    <li><strong>Cursor</strong> (<code>.cursor/rules/</code>)</li>
+    <li><strong>Zed, Windsurf &amp; Cline</strong></li>
   </ul>
 
   <h4>3. Blazing Fast FTS5 Search</h4>
@@ -145,22 +135,18 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
   <h3>How a typical interaction works</h3>
   <ol>
     <li><strong>You ask your AI to build a feature.</strong> For example: "Implement the payment webhook handler."</li>
-    <li><strong>Your AI runs <code>engrams advise src/adapters/stripe.rs</code> before editing.</strong> Engrams intercepts the action and injects the matching Cognitive Schema (trigger + rule + contracts) in under 300 tokens.</li>
+    <li><strong>Your AI runs <code>engrams advise src/adapters/stripe.rs</code> before editing.</strong> Engrams intercepts the action in ~1ms and returns the matching playbook (trigger + rule + scope) alongside anchored contracts and pattern checks—using a fraction of the tokens of reading source files.</li>
     <li><strong>Your AI writes code aligned with project context</strong>, respecting architectural decisions on the first turn without defensive file exploration.</li>
-    <li><strong>Session closes and compounds.</strong> You run <code>engrams session close</code>: Engrams validates your PR, reports your exact token savings, and surfaces newly detected schema candidates with ready-to-fill <code>schema propose</code> commands for human review and confirmation.</li>
+    <li><strong>Session closes and compounds.</strong> Running <code>engrams session close</code> validates PR linkage (when <code>--pr</code> is passed), tallies how many retrievals your playbooks guided, records estimated reads/tokens saved, and surfaces recurring threads with ready-to-fill <code>schema propose</code> templates for human confirmation.</li>
   </ol>
   <p>
-    That loop is day one: your advisor fetches what you ask for. Every decision, pattern, and link you
-    record densifies the graph — and as it densifies, the balance shifts from fetching to anticipating.
-    Engrams' own documentation is maintained by an agent working this way on the Engrams repository
-    itself: 26 days in, the project graph had grown from 23 nodes and a single link on day one to
-    71 nodes and 29 reasoning links, and the briefings it generates grew sharper with every session.
+    On Day 1, your advisor recalls exact contracts you logged. As decisions, standards, and file anchors accumulate, Engrams spots recurring threads at session close and helps you confirm reusable playbooks. On this repository itself (<code>engrams-cli</code> v0.17.0), everyday feature work grew the project graph from 23 nodes on Day 1 to <strong>318 nodes, 808 links, and 3 active playbooks</strong>—guiding over 130 sessions automatically.
   </p>
 
   <h3>Architecture Overview</h3>
   <p>
     Engrams runs as a standalone CLI tool in your project workspace. It integrates with any AI coding tool
-    supporting shell commands (like Codex, Claude Code, omp, Hermes, or Cursor). The CLI maintains a local
+    supporting shell commands (like Claude Code, Codex, omp, Cursor, or Zed). The CLI maintains a local
     SQLite database at <code>engrams/context.db</code> for high-performance FTS5 queries and updates. To share context
     with your team, developers export database state to version-controlled Markdown files in the workspace.
   </p>
@@ -170,7 +156,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
       <!-- Row 1 -->
       <div class="arch-box user">You</div>
       <div class="arch-arrow">↔</div>
-      <div class="arch-box ai">AI Agent<br/><small>(Zoo, Cursor, Antigravity, Zed…)</small></div>
+      <div class="arch-box ai">AI Agent<br/><small>(Claude Code, Cursor, Codex, omp…)</small></div>
       <div class="arch-arrow">↔</div>
       <div class="arch-box mcp">Engrams CLI<br/><small>(Rust binary)</small></div>
       <div class="arch-arrow">↔</div>
@@ -234,33 +220,33 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
   </p>
   <table>
     <thead>
-      <tr><th>Type</th><th>Description</th><th>Example</th></tr>
+      <tr><th>Type</th><th>What It Does</th><th>Example</th></tr>
     </thead>
     <tbody>
       <tr>
-        <td><strong>Decisions</strong></td>
-        <td>Choices you've made and why (ADRs)</td>
-        <td>"Use PostgreSQL for the database — it handles complex queries better"</td>
+        <td><strong>Schemas (Playbooks)</strong></td>
+        <td>Human-confirmed mental models that bundle 3+ notes with a trigger, directive, and folder/tag scope</td>
+        <td><code>performance-rules</code> — fires whenever editing <code>src/ops/</code> Rust files</td>
       </tr>
       <tr>
-        <td><strong>Progress</strong></td>
-        <td>What's done, what's in progress, what's next</td>
-        <td>TODO → IN_PROGRESS → DONE</td>
+        <td><strong>Decisions</strong></td>
+        <td>Choices your team made, why, and their interface contracts (<code>--contract</code>)</td>
+        <td>"Use PostgreSQL row locks instead of check-then-insert on schedule writes"</td>
       </tr>
       <tr>
         <td><strong>Patterns</strong></td>
-        <td>Repeatable approaches your team follows (how-to)</td>
-        <td>"All API responses use the same error format"</td>
+        <td>Repeatable standards and enforceable regex/AST checks (<code>engrams check</code>)</td>
+        <td>"Borrow dynamic SQL parameters via <code>Vec&lt;&amp;dyn ToSql&gt;</code>"</td>
       </tr>
       <tr>
-        <td><strong>Context</strong></td>
-        <td>The big picture — project goals, current focus</td>
-        <td>What the project is about and what you're working on now</td>
+        <td><strong>Progress</strong></td>
+        <td>Task state across sessions (<code>Todo → InProgress → Done</code>)</td>
+        <td>"Completed v0.17 worktree path canonicalization"</td>
       </tr>
       <tr>
-        <td><strong>Custom Data</strong></td>
-        <td>Anything else worth remembering</td>
-        <td>Glossary terms, internal specs, style guides</td>
+        <td><strong>Context &amp; Custom Data</strong></td>
+        <td>Project overview, active workstream tracks, glossaries, and research notes</td>
+        <td>Current sprint focus, API glossary, saved benchmark findings</td>
       </tr>
     </tbody>
   </table>

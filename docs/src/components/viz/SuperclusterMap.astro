@@ -1,0 +1,767 @@
+---
+import scData from '../../../public/data/superclusters.json';
+
+const { territories, bridges, clusters, totalClusters } = scData;
+const firstT = territories[1]; // Summit Scheduling default highlight
+---
+
+<div class="sc-explorer" id="superclusterExplorer">
+  <!-- Controls Toolbar -->
+  <div class="sc-toolbar">
+    <div class="sc-zoom-tabs" role="tablist" aria-label="Map Detail Level">
+      <button type="button" role="tab" aria-selected="true" class="sc-tab is-active" data-zoom="territories">
+        1 · 7 Codebase Domains
+      </button>
+      <button type="button" role="tab" aria-selected="false" class="sc-tab" data-zoom="clusters">
+        2 · {totalClusters} Topic Clusters
+      </button>
+      <button type="button" role="tab" aria-selected="false" class="sc-tab" data-zoom="nodes">
+        3 · Hub Files &amp; Decisions
+      </button>
+    </div>
+
+    <div class="sc-scope-toggle" role="group" aria-label="Graph Scope">
+      <button type="button" class="sc-scope-btn is-active" data-scope="giant">
+        Connected Core (887)
+      </button>
+      <button type="button" class="sc-scope-btn" data-scope="all">
+        All Items Incl. Standalone (1,503)
+      </button>
+    </div>
+  </div>
+
+  <!-- Main Interactive Stage + Pinned Inspector -->
+  <div class="sc-stage-grid">
+    <div class="sc-map-wrap" id="scMapWrap">
+      <canvas id="scDustCanvas" aria-hidden="true"></canvas>
+
+      <svg
+        viewBox="0 0 960 580"
+        class="sc-svg"
+        id="scSvg"
+        aria-label="Seven codebase supercluster territories connected by cross-domain bridge highways"
+      >
+        <!-- Layer 1: Cross-Supercluster Highway Bridges -->
+        <g class="sc-layer-bridges" id="scLayerBridges">
+          {bridges.slice(0, 14).map((b) => {
+            const s = territories[b.source];
+            const t = territories[b.target];
+            const mx = (s.cx + t.cx) / 2;
+            const my = (s.cy + t.cy) / 2 - 18;
+            const sw = Math.max(1.2, Math.min(7.5, b.giantEdges / 14));
+            return (
+              <path
+                class="sc-bridge"
+                data-source={b.source}
+                data-target={b.target}
+                data-giant={b.giantEdges}
+                data-total={b.totalEdges}
+                d={`M ${s.cx} ${s.cy} Q ${mx} ${my} ${t.cx} ${t.cy}`}
+                stroke-width={sw}
+              />
+            );
+          })}
+        </g>
+
+        <!-- Layer 2: 7 Convex Hull Territories -->
+        <g class="sc-layer-territories" id="scLayerTerritories">
+          {territories.map((t) => {
+            const pts = t.hull.map((p) => p.join(',')).join(' ');
+            const isDefault = t.id === firstT.id;
+            return (
+              <g
+                class={`sc-territory ${isDefault ? 'is-selected' : ''}`}
+                data-tid={t.id}
+                tabindex="0"
+                role="button"
+                aria-label={`${t.name}: ${t.giantComponentNodes} connected nodes`}
+              >
+                <polygon points={pts} class="sc-hull" />
+                <rect x={t.cx - 88} y={t.cy - 24} width="176" height="43" rx="3" class="sc-label-backdrop" />
+                <text x={t.cx} y={t.cy - 8} text-anchor="middle" class="sc-t-name">
+                  {t.shortName}
+                </text>
+                <text
+                  x={t.cx}
+                  y={t.cy + 11}
+                  text-anchor="middle"
+                  class="sc-t-count"
+                  data-giant-txt={`${t.giantComponentNodes} connected · ${t.clusterCount} clusters`}
+                  data-all-txt={`${t.totalNodes} total · ${t.clusterCount} clusters`}
+                >
+                  {t.giantComponentNodes} connected · {t.clusterCount} clusters
+                </text>
+                {t.schemas.length > 0 && (
+                  <g transform={`translate(${t.cx}, ${t.cy + 31})`}>
+                    <rect x="-74" y="-10" width="148" height="18" rx="2" class="sc-schema-pill" />
+                    <text x="0" y="2.5" text-anchor="middle" class="sc-schema-pill-txt">
+                      ⬡ {t.schemas.length} active {t.schemas.length === 1 ? 'playbook' : 'playbooks'}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+        </g>
+
+        <!-- Layer 3: Louvain Communities (Visible in Zoom 2) -->
+        <g class="sc-layer-clusters is-hidden" id="scLayerClusters">
+          {clusters.map((c) => (
+            <g
+              class={`sc-cluster-node ${c.linkedSchemas.length > 0 ? 'has-schema' : ''}`}
+              data-cid={c.id}
+              data-tid={c.territoryId}
+              tabindex="0"
+              role="button"
+              aria-label={`Cluster ${c.id + 1}: ${c.label}, ${c.size} nodes`}
+            >
+              <circle cx={c.x} cy={c.y} r={c.r} />
+              {c.r >= 14 && (
+                <text x={c.x} y={c.y + 3.5} text-anchor="middle" class="sc-cl-num">
+                  {c.size}
+                </text>
+              )}
+            </g>
+          ))}
+        </g>
+
+        <!-- Layer 4: Hub Nodes & Explicit Links (Populated on Zoom 3) -->
+        <g class="sc-layer-nodes is-hidden" id="scLayerNodes"></g>
+      </svg>
+    </div>
+
+    <!-- Right-Hand Pinned Territory / Cluster / Node Inspector -->
+    <aside class="sc-inspector" aria-live="polite">
+      <div class="sci-header">
+        <span class="sci-kicker" id="sciKicker">CODEBASE DOMAIN</span>
+        <h3 class="sci-title" id="sciTitle">{firstT.name}</h3>
+        <p class="sci-tagline" id="sciTagline">{firstT.tagline}</p>
+      </div>
+
+      <div class="sci-metrics" id="sciMetrics">
+        <div class="sci-stat">
+          <span class="sci-val" id="sciPrimaryCount">{firstT.giantComponentNodes}</span>
+          <span class="sci-lbl" id="sciPrimaryLbl">Connected Items</span>
+        </div>
+        <div class="sci-stat">
+          <span class="sci-val" id="sciSecondaryCount">{firstT.clusterCount}</span>
+          <span class="sci-lbl" id="sciSecondaryLbl">Topic Clusters</span>
+        </div>
+      </div>
+      <div class="sci-section">
+        <span class="sci-sec-title">NODE COMPOSITION</span>
+        <div class="sci-pills" id="sciComposition">
+          {Object.entries(firstT.giantByType).map(([k, v]) => (
+            <span class="sci-pill">
+              <strong>{v}</strong> {k.replace('_', ' ')}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div class="sci-section">
+        <span class="sci-sec-title" id="sciSchemasHeading">ACTIVE PLAYBOOKS (SCHEMAS)</span>
+        <div class="sci-schemas" id="sciSchemas">
+          {firstT.schemas.map((s) => (
+            <code class="sci-schema-code">⬡ {s}</code>
+          ))}
+        </div>
+      </div>
+
+      <div class="sci-section">
+        <span class="sci-sec-title">TOP TAGS &amp; BRIDGES</span>
+        <div class="sci-tags" id="sciTags">
+          {firstT.topTags.map((tg) => (
+            <span class="sci-tag">#{tg}</span>
+          ))}
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  async function initSuperclusterMap() {
+    const root = document.getElementById('superclusterExplorer');
+    const wrap = document.getElementById('scMapWrap');
+    const dustCanvas = document.getElementById('scDustCanvas') as HTMLCanvasElement | null;
+    const svg = document.getElementById('scSvg');
+    if (!root || !wrap || !dustCanvas || !svg) return;
+
+    let data: any = null;
+    try {
+      const res = await fetch('/data/superclusters.json');
+      data = await res.json();
+    } catch {
+      return;
+    }
+
+    let currentZoom: 'territories' | 'clusters' | 'nodes' = 'territories';
+    let currentScope: 'giant' | 'all' = 'giant';
+    let selectedTid = 1;
+    let nodesLayerBuilt = false;
+
+    const zoomBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-zoom]'));
+    const scopeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-scope]'));
+    const tGroups = Array.from(root.querySelectorAll<SVGGElement>('.sc-territory'));
+    const cGroups = Array.from(root.querySelectorAll<SVGGElement>('.sc-cluster-node'));
+    const bridgePaths = Array.from(root.querySelectorAll<SVGPathElement>('.sc-bridge'));
+    const layerClusters = document.getElementById('scLayerClusters');
+    const layerNodes = document.getElementById('scLayerNodes');
+
+    const sciKicker = document.getElementById('sciKicker');
+    const sciTitle = document.getElementById('sciTitle');
+    const sciTagline = document.getElementById('sciTagline');
+    const sciPrimaryCount = document.getElementById('sciPrimaryCount');
+    const sciPrimaryLbl = document.getElementById('sciPrimaryLbl');
+    const sciSecondaryCount = document.getElementById('sciSecondaryCount');
+    const sciSecondaryLbl = document.getElementById('sciSecondaryLbl');
+    const sciComposition = document.getElementById('sciComposition');
+    const sciSchemas = document.getElementById('sciSchemas');
+    const sciTags = document.getElementById('sciTags');
+
+    function paintBackgroundDots() {
+      const rect = wrap!.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dustCanvas!.width = rect.width * dpr;
+      dustCanvas!.height = rect.height * dpr;
+      const ctx = dustCanvas!.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+
+      const scaleX = rect.width / 960;
+      const scaleY = rect.height / 580;
+
+      for (const d of data.backgroundDots) {
+        if (currentScope === 'giant' && !d.g) continue;
+        const isSel = d.t === selectedTid;
+        ctx.beginPath();
+        ctx.fillStyle = isSel ? 'rgba(137, 2, 62, 0.35)' : 'rgba(48, 52, 63, 0.15)';
+        ctx.arc(d.x * scaleX, d.y * scaleY, isSel ? 2.0 : 1.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function showTerritoryDetails(tid: number) {
+      selectedTid = tid;
+      const t = data.territories.find((x: any) => x.id === tid);
+      if (!t) return;
+
+      tGroups.forEach((g) => g.classList.toggle('is-selected', Number(g.dataset.tid) === tid));
+      bridgePaths.forEach((p) => {
+        const s = Number(p.dataset.source);
+        const tg = Number(p.dataset.target);
+        p.classList.toggle('is-highlighted', s === tid || tg === tid);
+      });
+
+      if (sciKicker) sciKicker.textContent = 'CODEBASE DOMAIN';
+      if (sciTitle) sciTitle.textContent = t.name;
+      if (sciTagline) sciTagline.textContent = t.tagline;
+      const nCount = currentScope === 'giant' ? t.giantComponentNodes : t.totalNodes;
+      if (sciPrimaryCount) sciPrimaryCount.textContent = String(nCount);
+      if (sciPrimaryLbl) sciPrimaryLbl.textContent = currentScope === 'giant' ? 'Connected Items' : 'Total Items';
+      if (sciSecondaryCount) sciSecondaryCount.textContent = String(t.clusterCount);
+      if (sciSecondaryLbl) sciSecondaryLbl.textContent = 'Topic Clusters';
+      const comp = currentScope === 'giant' ? t.giantByType : t.byType;
+      if (sciComposition) {
+        sciComposition.innerHTML = Object.entries(comp)
+          .map(([k, v]) => `<span class="sci-pill"><strong>${v}</strong> ${k.replace('_', ' ')}</span>`)
+          .join('');
+      }
+      if (sciSchemas) {
+        sciSchemas.innerHTML =
+          t.schemas.length > 0
+            ? t.schemas.map((s: string) => `<code class="sci-schema-code">⬡ ${s}</code>`).join('')
+            : `<span class="sci-empty">0 confirmed · candidate threads tracked</span>`;
+      }
+      if (sciTags) {
+        sciTags.innerHTML = t.topTags.map((tg: string) => `<span class="sci-tag">#${tg}</span>`).join('');
+      }
+      paintBackgroundDots();
+    }
+
+    function showClusterDetails(cid: number) {
+      const c = data.clusters.find((x: any) => x.id === cid);
+      if (!c) return;
+      selectedTid = c.territoryId;
+      const parentT = data.territories[c.territoryId];
+
+      if (sciKicker) sciKicker.textContent = `TOPIC CLUSTER #${c.id + 1}`;
+      if (sciTitle) sciTitle.textContent = c.label;
+      if (sciTagline) sciTagline.textContent = `Grouped automatically inside ${parentT.name} from shared file anchors and tags.`;
+      if (sciPrimaryCount) sciPrimaryCount.textContent = String(c.size);
+      if (sciPrimaryLbl) sciPrimaryLbl.textContent = 'Clustered Items';
+      if (sciSecondaryCount) sciSecondaryCount.textContent = `${Math.round(c.density * 100)}%`;
+      if (sciSecondaryLbl) sciSecondaryLbl.textContent = 'Link Cohesion';
+      if (sciComposition) {
+        sciComposition.innerHTML = Object.entries(c.byType)
+          .map(([k, v]) => `<span class="sci-pill"><strong>${v}</strong> ${k.replace('_', ' ')}</span>`)
+          .join('');
+      }
+      if (sciSchemas) {
+        sciSchemas.innerHTML =
+          c.linkedSchemas.length > 0
+            ? c.linkedSchemas.map((s: string) => `<code class="sci-schema-code">⬡ ${s}</code>`).join('')
+            : `<span class="sci-empty">Staged in schema_candidates</span>`;
+      }
+      if (sciTags) {
+        sciTags.innerHTML = c.topTags.map((tg: string) => `<span class="sci-tag">#${tg}</span>`).join('');
+      }
+      paintBackgroundDots();
+    }
+
+    function ensureNodesLayer() {
+      if (nodesLayerBuilt || !layerNodes) return;
+      nodesLayerBuilt = true;
+      const posMap = new Map(data.subgraphNodes.map((n: any) => [n.id, n]));
+
+      const edgeMarkup = data.subgraphEdges
+        .map((e: any) => {
+          const s: any = posMap.get(e.source);
+          const t: any = posMap.get(e.target);
+          if (!s || !t) return '';
+          const cls = e.origin === 'manual' ? 'sc-sub-edge is-manual' : 'sc-sub-edge';
+          return `<line x1="${s.x}" y1="${s.y}" x2="${t.x}" y2="${t.y}" class="${cls}" />`;
+        })
+        .join('');
+
+      const nodeMarkup = data.subgraphNodes
+        .map((n: any) => {
+          const r = n.kind === 'schema' ? 6.5 : Math.min(5.2, 2.5 + Math.sqrt(n.degree) * 0.45);
+          const fill =
+            n.kind === 'schema'
+              ? '#89023e'
+              : n.kind === 'system_pattern'
+                ? '#1b2021'
+                : n.kind === 'code'
+                  ? '#30343f'
+                  : '#ea638c';
+          return `<circle cx="${n.x}" cy="${n.y}" r="${r}" fill="${fill}" stroke="#ffffff" stroke-width="1" class="sc-sub-node" data-nid="${n.id}" data-label="${n.label}" data-kind="${n.kind}" data-deg="${n.degree}" data-tid="${n.territoryId}" />`;
+        })
+        .join('');
+
+      layerNodes.innerHTML = edgeMarkup + nodeMarkup;
+
+      layerNodes.querySelectorAll<SVGCircleElement>('.sc-sub-node').forEach((circle) => {
+        circle.addEventListener('mouseenter', () => {
+          const tid = Number(circle.dataset.tid || 0);
+          selectedTid = tid;
+          if (sciKicker) sciKicker.textContent = `${(circle.dataset.kind || '').toUpperCase()} HUB NODE`;
+          if (sciTitle) sciTitle.textContent = circle.dataset.label || circle.dataset.nid || '';
+          if (sciTagline) sciTagline.textContent = `Identifier: ${circle.dataset.nid} · Anchored in ${data.territories[tid]?.name || ''}`;
+          if (sciPrimaryCount) sciPrimaryCount.textContent = circle.dataset.deg || '0';
+          if (sciPrimaryLbl) sciPrimaryLbl.textContent = 'Graph Degree';
+          if (sciSecondaryCount) sciSecondaryCount.textContent = data.territories[tid]?.shortName || '';
+          if (sciSecondaryLbl) sciSecondaryLbl.textContent = 'Supercluster';
+        });
+      });
+    }
+
+    zoomBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentZoom = (btn.dataset.zoom as any) || 'territories';
+        zoomBtns.forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', String(active));
+        });
+        layerClusters?.classList.toggle('is-hidden', currentZoom !== 'clusters');
+        if (currentZoom === 'nodes') ensureNodesLayer();
+        layerNodes?.classList.toggle('is-hidden', currentZoom !== 'nodes');
+        root.classList.toggle('zoom-detail', currentZoom !== 'territories');
+      });
+    });
+
+    scopeBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentScope = (btn.dataset.scope as any) || 'giant';
+        scopeBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+        root.querySelectorAll<SVGTextElement>('.sc-t-count').forEach((txt) => {
+          txt.textContent =
+            currentScope === 'giant' ? txt.dataset.giantTxt || '' : txt.dataset.allTxt || '';
+        });
+        bridgePaths.forEach((p) => {
+          const w = Number(currentScope === 'giant' ? p.dataset.giant : p.dataset.total) || 1;
+          p.setAttribute('stroke-width', String(Math.max(1.2, Math.min(7.5, w / 14))));
+        });
+        showTerritoryDetails(selectedTid);
+      });
+    });
+
+    tGroups.forEach((g) => {
+      const tid = Number(g.dataset.tid);
+      g.addEventListener('click', () => showTerritoryDetails(tid));
+      g.addEventListener('mouseenter', () => {
+        if (currentZoom === 'territories') showTerritoryDetails(tid);
+      });
+    });
+
+    cGroups.forEach((cg) => {
+      const cid = Number(cg.dataset.cid);
+      cg.addEventListener('mouseenter', () => showClusterDetails(cid));
+      cg.addEventListener('click', () => showClusterDetails(cid));
+    });
+
+    showTerritoryDetails(1);
+    const ro = new ResizeObserver(paintBackgroundDots);
+    ro.observe(wrap);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSuperclusterMap);
+  } else {
+    initSuperclusterMap();
+  }
+</script>
+
+<style>
+  .sc-explorer {
+    background: #ffffff;
+    border: 2px solid var(--c-border);
+    border-radius: 2px;
+    box-shadow: 0 8px 28px rgba(27, 32, 33, 0.05);
+    overflow: hidden;
+  }
+
+  .sc-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    padding: 0.9rem 1.25rem;
+    background: var(--c-surface-subtle);
+    border-bottom: 1.5px solid var(--c-border);
+  }
+
+  .sc-zoom-tabs,
+  .sc-scope-toggle {
+    display: flex;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .sc-tab,
+  .sc-scope-btn {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 800;
+    padding: 0.42rem 0.8rem;
+    border-radius: 2px;
+    border: 1.5px solid var(--c-border);
+    background: #ffffff;
+    color: var(--c-slate);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .sc-tab:hover,
+  .sc-scope-btn:hover {
+    border-color: var(--c-rose);
+    color: var(--c-burgundy);
+  }
+
+  .sc-tab.is-active {
+    background: var(--c-burgundy);
+    border-color: var(--c-burgundy);
+    color: #ffffff;
+  }
+
+  .sc-scope-btn.is-active {
+    background: #fff0f3;
+    border-color: var(--c-rose);
+    color: var(--c-burgundy);
+  }
+
+  .sc-stage-grid {
+    display: grid;
+    grid-template-columns: 1.85fr 1fr;
+    align-items: stretch;
+  }
+
+  @media (max-width: 980px) {
+    .sc-stage-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .sc-map-wrap {
+    position: relative;
+    min-height: 460px;
+    background: #ffffff;
+    border-right: 1.5px solid var(--c-border);
+  }
+
+  @media (max-width: 980px) {
+    .sc-map-wrap {
+      min-height: 340px;
+      border-right: none;
+      border-bottom: 1.5px solid var(--c-border);
+    }
+  }
+
+  #scDustCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .sc-svg {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .sc-bridge {
+    fill: none;
+    stroke: rgba(234, 99, 140, 0.25);
+    stroke-linecap: round;
+    transition: stroke 0.2s, stroke-opacity 0.2s;
+  }
+
+  .sc-bridge.is-highlighted {
+    stroke: var(--c-burgundy);
+    stroke-opacity: 0.78;
+  }
+
+  .sc-territory {
+    cursor: pointer;
+  }
+
+  .sc-hull {
+    fill: rgba(255, 217, 218, 0.28);
+    stroke: #e9b4bc;
+    stroke-width: 1.5;
+    transition: fill 0.2s, stroke 0.2s, stroke-width 0.2s;
+  }
+
+  .sc-territory:hover .sc-hull,
+  .sc-territory.is-selected .sc-hull {
+    fill: rgba(234, 99, 140, 0.16);
+    stroke: var(--c-burgundy);
+    stroke-width: 2.4;
+  }
+
+  .sc-label-backdrop {
+    fill: rgba(255, 255, 255, 0.86);
+    stroke: rgba(233, 180, 188, 0.55);
+    stroke-width: 1;
+  }
+
+  .zoom-detail .sc-label-backdrop,
+  .zoom-detail .sc-t-name,
+  .zoom-detail .sc-t-count,
+  .zoom-detail .sc-schema-pill,
+  .zoom-detail .sc-schema-pill-txt {
+    opacity: 0.22;
+    pointer-events: none;
+  }
+
+  .sc-t-name {
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+    font-weight: 900;
+    fill: var(--c-night);
+  }
+
+  .sc-t-count {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    fill: var(--c-slate);
+  }
+
+  .sc-schema-pill {
+    fill: var(--c-burgundy);
+  }
+
+  .sc-schema-pill-txt {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    fill: #ffffff;
+  }
+
+  .is-hidden {
+    display: none;
+  }
+
+  .sc-cluster-node {
+    cursor: pointer;
+  }
+
+  .sc-cluster-node circle {
+    fill: rgba(234, 99, 140, 0.34);
+    stroke: var(--c-rose);
+    stroke-width: 1.6;
+    transition: all 0.15s;
+  }
+
+  .sc-cluster-node.has-schema circle {
+    fill: rgba(137, 2, 62, 0.26);
+    stroke: var(--c-burgundy);
+    stroke-width: 2.2;
+  }
+
+  .sc-cluster-node:hover circle {
+    fill: var(--c-burgundy);
+  }
+
+  .sc-cl-num {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    fill: var(--c-night);
+    pointer-events: none;
+  }
+
+  :global(.sc-sub-edge) {
+    stroke: rgba(48, 52, 63, 0.18);
+    stroke-width: 0.9;
+  }
+
+  :global(.sc-sub-edge.is-manual) {
+    stroke: rgba(137, 2, 62, 0.42);
+    stroke-width: 1.35;
+  }
+
+  :global(.sc-sub-node) {
+    cursor: pointer;
+    transition: r 0.15s;
+  }
+
+  /* Inspector Aside */
+  .sc-inspector {
+    padding: 1.5rem;
+    background: #fffbfc;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .sci-kicker {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 0.07em;
+    color: var(--c-burgundy);
+    margin-bottom: 0.35rem;
+  }
+
+  .sci-title {
+    font-size: 1.25rem;
+    font-weight: 900;
+    color: var(--c-night);
+    margin: 0 0 0.35rem;
+    line-height: 1.2;
+  }
+
+  .sci-tagline {
+    font-size: 0.88rem;
+    color: var(--c-slate);
+    line-height: 1.5;
+    margin: 0;
+  }
+
+  .sci-metrics {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+    padding: 0.85rem;
+    background: #ffffff;
+    border: 1px solid var(--c-border);
+    border-radius: 2px;
+  }
+
+  .sci-stat {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sci-val {
+    font-family: var(--font-mono);
+    font-size: 1.35rem;
+    font-weight: 900;
+    color: var(--c-burgundy);
+    line-height: 1.1;
+  }
+
+  .sci-lbl {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--c-slate);
+    font-weight: 700;
+    margin-top: 0.2rem;
+  }
+
+  .sci-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .sci-sec-title {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: var(--c-slate);
+  }
+
+  .sci-pills,
+  .sci-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.38rem;
+  }
+
+  :global(.sci-pill) {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    background: #ffffff;
+    border: 1px solid var(--c-border);
+    padding: 0.18rem 0.5rem;
+    border-radius: 2px;
+    color: var(--c-night);
+  }
+
+  .sci-schemas {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  :global(.sci-schema-code) {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 800;
+    color: var(--c-burgundy);
+    background: #fff0f3;
+    border: 1px solid var(--c-rose);
+    padding: 0.28rem 0.55rem;
+    border-radius: 2px;
+  }
+
+  :global(.sci-empty) {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--c-slate);
+  }
+
+  :global(.sci-tag) {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--c-burgundy);
+    background: var(--c-surface-subtle);
+    border: 1px solid var(--c-border);
+    padding: 0.14rem 0.45rem;
+    border-radius: 2px;
+    font-weight: 700;
+  }
+</style>

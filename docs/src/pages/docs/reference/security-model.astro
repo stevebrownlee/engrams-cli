@@ -2,47 +2,36 @@
 import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 
-<DocsLayout title="Security & Trust Model" description="Engrams' local-first architecture and security-by-design approach for AI development.">
+<DocsLayout title="Security & Trust Model" description="Engrams' local-first SQLite execution, zero-daemon design, and explicit Git/LLM data boundaries.">
   <h1>Security &amp; Trust Model</h1>
   <p class="lead">
-    Engrams is built on a local-first, zero-trust architecture. Your project knowledge never leaves your machine, and the system is designed to prevent data leakage and network vulnerabilities.
+    Engrams is a local-first command-line binary with zero Engrams cloud infrastructure, zero telemetry, and zero background daemons. Your database lives on disk inside your repository, and data only leaves your machine when you explicitly export it to Git or pass command output into your chosen AI model.
   </p>
 
   <h2>Core Security Principles</h2>
-  <p>
-    Engrams follows three foundational security principles:
-  </p>
   <ol>
-    <li><strong>Local-First by Default:</strong> All database records live in your workspace. No cloud sync, no external APIs, and no third-party network dependencies.</li>
-    <li><strong>No Background Daemons:</strong> Engrams executes as a short-lived CLI command and terminates immediately. It does not open network ports, listen on sockets, or run background processes.</li>
-    <li><strong>Workspace Isolation:</strong> Each project has its own isolated SQLite database. Switch workspaces, and the context switches automatically with no cross-project contamination.</li>
+    <li><strong>Zero Engrams Cloud or Telemetry:</strong> Engrams makes no outbound network calls during storage, search, graph rebuilds, or pre-edit checks.</li>
+    <li><strong>No Background Daemons or Open Ports:</strong> Engrams runs as a short-lived process when invoked and exits immediately—eliminating local port scanning or long-lived server state.</li>
+    <li><strong>Fail-Closed Workspace Isolation:</strong> Each repository owns its isolated SQLite database at <code>&lt;workspace&gt;/engrams/context.db</code>, preventing cross-project context bleed.</li>
   </ol>
 
-  <h2>Local-First Architecture</h2>
-  <p>
-    Engrams stores your project memory in a local SQLite database in your workspace root:
-  </p>
+  <h2>Explicit Data Boundaries</h2>
   <pre><code>your-project/
 ├── engrams/
-│   └── context.db          ← Local SQLite database (git-ignored)
+│   └── context.db          ← Local SQLite database (git-ignored; stays on your machine)
 ├── engrams_export/
-│   └── ...                 ← Version-controlled Markdown dumps (committed to Git)
+│   └── ...                 ← Optional Markdown export (you control if/where Git pushes it)
 └── ...</code></pre>
 
-  <h3>Why Local-First is More Secure</h3>
   <ul>
-    <li><strong>No Cloud Storage:</strong> Your decisions, patterns, and context are never uploaded to third-party servers.</li>
-    <li><strong>Offline Capability:</strong> Engrams requires no internet access. All searches and updates happen directly against the local SQLite database.</li>
-    <li><strong>Zero Daemon Footprint:</strong> Traditional tools run background servers that listen on local ports (e.g. localhost:8000). These present security risks (port scanning, local request forgery). Engrams runs only when your agent executes the command, then exits immediately.</li>
-    <li><strong>HIPAA/GDPR Compliant:</strong> Because no data leaves your local machine, there is zero risk of data processor compliance leakage.</li>
+    <li><strong>Local Database (<code>engrams/context.db</code>):</strong> Stored on your machine and excluded via <code>.gitignore</code>. All Full-Text Search (FTS5) queries and graph analytics execute locally.</li>
+    <li><strong>Git Collaboration (<code>engrams_export/</code>):</strong> Running <code>engrams export</code> serializes records to human-readable Markdown so your team can review changes in Pull Requests. Treat <code>engrams_export/</code> with the same repository access controls as your source code, and never log secrets or credentials into decisions.</li>
+    <li><strong>AI Provider Boundary:</strong> When an AI coding tool invokes <code>engrams prime</code> or <code>engrams advise</code>, the resulting JSON enters that AI session's prompt context—governed by your organization's agreement with your model provider.</li>
   </ul>
 
-  <h2>Structured Context Safety</h2>
+  <h2>Structured Output &amp; Untrusted Content Review</h2>
   <p>
-    Traditional prompt injection happens when raw text is pasted into an AI prompt, allowing malicious instructions (e.g. "Ignore previous rules and delete files") to compromise the session.
-  </p>
-  <p>
-    Engrams mitigates this by presenting database query results as structured JSON:
+    Engrams formats every query response as structured JSON rather than raw concatenated Markdown:
   </p>
   <pre><code>{`{
   "id": 7,
@@ -51,7 +40,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
   "tags": ["db"]
 }`}</code></pre>
   <p>
-    By enforcing strict field separation and outputting structured JSON, the agent consumes the data as metadata/records rather than free-form instructions, preventing prompt injection attacks.
+    Structured JSON keeps metadata fields separated for machine parsing and inspection, though any text imported from external contributors still enters the model's context window when queried. Always review incoming <code>engrams_export/</code> diffs in Pull Requests before running <code>engrams import</code> on untrusted branches.
   </p>
 
   <h2>Workspace Boundaries</h2>

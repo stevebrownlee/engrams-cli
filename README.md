@@ -28,17 +28,21 @@ Traditionally, developers feed AI agents context by pasting massive `README` fil
 You can supercharge your development by instructing your AI agents to use `engrams` directly. Here is a typical workflow and integration guide.
 
 ### 1. System Prompt Configuration
-Add the following instructions to your `AGENTS.md` file or `CLAUDE.md`, or even a rule or skill in your tool of choice:
+Generate and append the built-in agent instructions directly into your `AGENTS.md` or `CLAUDE.md`:
+
+```bash
+engrams instructions >> AGENTS.md
+```
+
+Or include the compact operating loop manually:
 
 ```markdown
-## Memory & Project Context (engrams)
-You have access to the `engrams` CLI tool, which maintains a local SQLite database of project decisions, conventions, and progress.
-
-1. **On Startup:** Run `engrams activity` to see what has changed recently. Get the `product-context` and `active-context` to orient yourself.
-2. **Before Implementing:** Search `engrams decision search "<topic>"` and `engrams pattern list` to make sure your approach aligns with established decisions and codebase conventions.
-3. **When making design choices:** Log them with `engrams decision log` so they are documented for future sessions.
-4. **On Task Progress:** Track your progress using `engrams progress log`.
-5. **On Exit:** Update the `active-context` to summarize where you left off for the next agent/developer.
+## Memory & Active Code Advisor (engrams)
+1. **Session Start:** Run `engrams prime` first to load active schemas, recent decisions, and current focus.
+2. **Before Editing Files:** Run `engrams advise <paths>` to check active schemas, contracts, and pattern rules before touching code.
+3. **Before Designing:** Run `engrams brief "<topic>"` or `engrams query "<topic>" --full` before opening source files.
+4. **Log Design Choices:** Record durable decisions immediately via `engrams decision log --summary "..." --contract "..." --rationale "..." --anchor <path>`.
+5. **Session Close:** Run `engrams check --staged`, `engrams session close`, and `engrams export` to sync `engrams_export/` with Git.
 ```
 ---
 
@@ -63,18 +67,17 @@ You can download and install the latest pre-compiled binary automatically:
 curl -fsSL https://engrams.sh/install | bash
 ```
 
-### Via Homebrew (macOS)
-You can install the CLI using Homebrew by tapping the official repository:
+### Via Homebrew (macOS & Linux)
+Tap this repository and install the pre-built binary:
 ```bash
+brew tap stevebrownlee/engrams https://github.com/stevebrownlee/engrams-cli
 brew install stevebrownlee/engrams/engrams
 ```
 
-### Building from Source
-Requires a standard Rust toolchain.
+### Via Cargo (Rust Toolchain)
 ```bash
-cargo build --release
+cargo install --git https://github.com/stevebrownlee/engrams-cli.git
 ```
-The binary will be located at `target/release/engrams`. You can copy it to your `PATH` or run it via `cargo run --bin engrams -- [ARGS]`.
 
 ---
 

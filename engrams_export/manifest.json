@@ -1,15 +1,15 @@
 {
-  "exported_at": "2026-11-10T20:48:50.792316+00:00",
+  "exported_at": "2026-11-13T00:44:25.133403+00:00",
   "counts": {
     "product_context": 1,
     "active_context": 1,
-    "decisions": 103,
-    "progress": 102,
+    "decisions": 106,
+    "progress": 105,
     "patterns": 8,
     "custom_data": 9,
-    "links": 178,
-    "anchors": 179,
-    "schemas": 4,
-    "schema_proposals": 2
+    "links": 219,
+    "anchors": 198,
+    "schemas": 7,
+    "schema_proposals": 5
   }
 }

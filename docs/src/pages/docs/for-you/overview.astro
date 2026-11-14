@@ -20,23 +20,21 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
   <div class="stat-row reveal">
     <div class="stat">
-      <div class="stat-num">71</div>
-      <div class="stat-label">knowledge nodes</div>
+      <div class="stat-num">318</div>
+      <div class="stat-label">graph nodes</div>
     </div>
     <div class="stat">
-      <div class="stat-num">802</div>
+      <div class="stat-num">808</div>
       <div class="stat-label">graph edges</div>
     </div>
     <div class="stat">
-      <div class="stat-num">26</div>
-      <div class="stat-label">days to build</div>
+      <div class="stat-num">3</div>
+      <div class="stat-label">active playbooks</div>
     </div>
   </div>
   <p class="stat-note">
-    Real numbers from this repository dogfooding engrams on itself: 71 decision, pattern, and
-    progress nodes linked into a graph of 802 edges (45 hand-made reasoning links, 757 derived
-    from anchors, tags, and git co-change) over 26 days. See how that graph matures in
-    <a href="/docs/advisor/overview">The Advisor</a>.
+    Measured on <code>engrams-cli</code> v0.17.0 dogfooding itself: decisions, enforceable Rust standards, progress logs, and code anchors connected into 808 edges and 3 human-confirmed Schemas. See the full milestone progression in
+    <a href="/docs/advisor/maturity">How Memory Matures</a>.
   </p>
 
   <h2>Three ways to work with your advisor</h2>
@@ -81,7 +79,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
     <tbody>
       <tr>
         <td><strong>You</strong></td>
-        <td>Set direction, ratify or reject decisions, define the standards worth enforcing, read the briefs.</td>
+        <td>Set direction, confirm or edit proposed playbooks (<code>engrams schema confirm</code>), define standards worth enforcing, and skim session briefs.</td>
       </tr>
       <tr>
         <td><strong>Your agent</strong></td>

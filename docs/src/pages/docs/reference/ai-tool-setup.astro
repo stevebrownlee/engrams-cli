@@ -2,92 +2,59 @@
 import DocsLayout from '../../../layouts/DocsLayout.astro';
 ---
 
-<DocsLayout title="AI Tool Setup" description="Configure your AI coding assistant to use the Engrams CLI.">
+<DocsLayout title="AI Tool Setup" description="Configure Claude Code, Codex, omp, Cursor, or Zed to use the Engrams CLI.">
   <h1>AI Tool Setup</h1>
   <p class="lead">
-    Configure Cursor, Zoo Code, Antigravity, Zed, or Claude Code to leverage the <code>engrams</code> CLI. 
-    Because Engrams is a standard terminal command, setup requires no background servers — just a custom system instruction.
+    Configure <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>omp</strong>, <strong>Cursor</strong>, or <strong>Zed</strong> to use Engrams.
+    Because Engrams is a fast standalone terminal command, there are no Model Context Protocol (MCP) background servers or ports to configure.
   </p>
 
-  <h2>The Core Rule Template</h2>
+  <h2>Recommended: Auto-Generate Agent Instructions</h2>
   <p>
-    Add the following instructions to your tool's custom instructions or rules file. This teaches the AI agent exactly when and how to call the <code>engrams</code> binary:
+    Run <code>engrams instructions</code> in your project root to output the up-to-date operating loop, and write it straight to your agent rules file:
   </p>
+  <pre><code># For Codex, omp, and universal AGENTS.md tools:
+engrams instructions &gt;&gt; AGENTS.md
 
-  <pre><code>{`## Memory & Project Context (Engrams CLI)
-You have access to the \`engrams\` CLI command in this workspace. It manages project memory (ADRs, patterns, progress, context) in a local SQLite database.
+# For Claude Code:
+engrams instructions &gt;&gt; CLAUDE.md</code></pre>
 
-1. **Orientation at Startup:**
-   At the beginning of a conversation, run:
-   \`engrams product-context get\`
-   \`engrams active-context get\`
-   \`engrams activity --hours 24\`
-   to orient yourself with the tech stack, current goals, and recent changes.
-
-2. **Check Before Implementing:**
-   Before writing code or making design choices, search the database to check for existing decisions and patterns:
-   \`engrams decision search "<topic>"\`
-   \`engrams pattern list\`
-   Always align your work with these established guidelines.
-
-3. **Log Design Decisions:**
-   When you make an architectural choice or solve a design problem, log it:
-   \`engrams decision log --summary "<choice>" --rationale "<reason>"\`
-
-4. **Track Task Progress:**
-   Update your progress as you work:
-   \`engrams progress log --status "InProgress" --description "<task>"\`
-   When complete, log the update with \`--status "Done"\`.
-
-5. **Session handoff:**
-   Before ending the session, update the active context to orient the next agent:
-   \`engrams active-context update --content '{"focus": "<next_task>", "status": "InProgress"}'\``}</code></pre>
-
-  <h2>Tool-Specific Locations</h2>
   <p>
-    Place the template above in the appropriate location for your preferred AI tool:
+    If you use <strong>omp</strong>, you can also install enforceable pre-commit and in-session pattern rules with one command:
+  </p>
+  <pre><code>engrams install --harness omp --hooks</code></pre>
+
+  <h2>Minimal Rule Snippet (Manual Copy)</h2>
+  <p>
+    If you prefer a compact summary inside a shared rules file, include these five rules:
   </p>
 
-  <h3>Zoo Code</h3>
-  <p>
-    Create a new rule file in your project root at:
-    <br />
-    <code>.roo/rules/engrams-memory.md</code> (or <code>.zoo/rules/engrams-memory.md</code>)
-  </p>
+  <pre><code>## Project Memory &amp; Architecture Advisor (Engrams CLI)
+Use the local `engrams` CLI (JSON output) so you never guess settled architecture or re-read files unnecessarily:
 
-  <h3>Cursor</h3>
-  <p>
-    Create or append to the rules file in your project root at:
-    <br />
-    <code>.cursorrules</code> (or create a file in <code>.cursor/rules/</code>)
-  </p>
+1. **Session Start:** Run `engrams prime` as your first action to load active schemas, recent decisions, and current focus.
+2. **Before Editing Files:** Run `engrams advise &lt;paths&gt;` before modifying or creating files to get active schemas, contracts, and pattern checks for those paths.
+3. **Before Designing:** Run `engrams brief "&lt;topic&gt;"` or `engrams query "&lt;topic&gt;" --full` to inspect existing contracts and neighbor nodes before opening source files.
+4. **When Making Decisions:** Log durable choices immediately with `engrams decision log --summary "..." --contract "..." --rationale "..." --tags a,b --anchor &lt;path&gt;`.
+5. **Session Close:** Run `engrams check --staged`, `engrams session close`, and `engrams export` so Markdown updates in `engrams_export/` travel with your commit.</code></pre>
 
-  <h3>Antigravity</h3>
-  <p>
-    Create or append to the rules file in your project root at:
-    <br />
-    <code>.antigravityrules</code>
-  </p>
-
-  <h3>Zed</h3>
-  <p>
-    Add the instruction template to your custom instructions or workspace settings at:
-    <br />
-    <code>.zed/settings.json</code>
-  </p>
+  <h2>Where Each AI Tool Reads Instructions</h2>
 
   <h3>Claude Code</h3>
-  <p>
-    Create a file named <code>CLAUDE.md</code> in your project root. Claude Code reads this file automatically at startup to determine build, test, and style commands.
-  </p>
+  <p>Place instructions in <code>CLAUDE.md</code> at your repository root.</p>
+
+  <h3>Codex &amp; omp</h3>
+  <p>Place instructions in <code>AGENTS.md</code> at your repository root (and run <code>engrams install --harness omp</code> for omp rule enforcement).</p>
+
+  <h3>Cursor</h3>
+  <p>Create <code>.cursor/rules/engrams.mdc</code> (or append to <code>.cursorrules</code>) in your project root.</p>
+
+  <h3>Zed / Windsurf / Cline</h3>
+  <p>Add the snippet to <code>.rules</code>, <code>.windsurfrules</code>, or <code>.clinerules</code> at your workspace root.</p>
 
   <div class="callout tip">
-    <strong>Verifying connection:</strong>
-    Once configured, start a new chat with your agent and ask:
-    <br />
-    <code>"Search Engrams for database decisions"</code>
-    <br />
-    The agent should execute <code>engrams decision search "database"</code> in its terminal and output the results.
+    <strong>Verify the connection:</strong>
+    Start a new chat with your coding agent and ask: <code>"Run engrams prime and summarize our current project context."</code>
   </div>
 </DocsLayout>
 

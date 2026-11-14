@@ -1,0 +1,429 @@
+---
+import plumesData from '../../../public/data/schema-plumes.json';
+
+const { simulators } = plumesData;
+const first = simulators[0];
+
+function shortFile(fp: string) {
+  return fp.replace(/\s*\(.*\)$/, '');
+}
+---
+
+<div class="sim-compare" id="interceptSimWidget">
+  <!-- Clear Action Prompt: Pick a File -->
+  <div class="sc-toolbar">
+    <span class="sc-prompt">Pick a file to compare:</span>
+    <div class="sc-file-tabs" role="group" aria-label="Choose a target file">
+      {simulators.map((s, idx) => (
+        <button
+          type="button"
+          aria-pressed={idx === 0 ? 'true' : 'false'}
+          class={`sc-file-btn ${idx === 0 ? 'is-active' : ''}`}
+          data-sim-id={s.id}
+        >
+          <code>{shortFile(s.filePath)}</code>
+        </button>
+      ))}
+    </div>
+  </div>
+
+  <!-- Symmetric 2-Column Before vs. After Comparison -->
+  <div class="sc-cols">
+    <!-- Left: Without Engrams -->
+    <div class="sc-col sc-col-cold">
+      <div class="sc-col-head">
+        <span class="sc-tag is-cold">WITHOUT ENGRAMS</span>
+        <span class="sc-sub">Cold AI session</span>
+      </div>
+
+      <p class="sc-lead-box is-cold" id="simColdVerdict">
+        {first.outcomes.cold.statusLabel}.
+      </p>
+
+      <dl class="sc-stats">
+        <div class="sc-stat-row">
+          <dt>Extra files read</dt>
+          <dd id="simColdFiles">{first.outcomes.cold.filesRead}</dd>
+        </div>
+        <div class="sc-stat-row">
+          <dt>Prompt tokens</dt>
+          <dd id="simColdTokens">{first.outcomes.cold.tokensUsed}</dd>
+        </div>
+        <div class="sc-stat-row">
+          <dt>Outcome</dt>
+          <dd id="simColdMissed">{first.outcomes.cold.rulesMissed}</dd>
+        </div>
+      </dl>
+    </div>
+
+    <!-- Right: With Engrams -->
+    <div class="sc-col sc-col-good">
+      <div class="sc-col-head">
+        <span class="sc-tag is-good">WITH ENGRAMS</span>
+        <code class="sc-cmd" id="simAdviseCmd">engrams advise {shortFile(first.filePath)}</code>
+      </div>
+
+      <p class="sc-lead-box is-good" id="simDirectiveText">
+        {first.directive}
+      </p>
+
+      <dl class="sc-stats is-good">
+        <div class="sc-stat-row">
+          <dt>Extra files read</dt>
+          <dd id="simFullFiles">{first.outcomes.full.filesRead}</dd>
+        </div>
+        <div class="sc-stat-row">
+          <dt>Prompt tokens</dt>
+          <dd id="simFullTokens">{first.outcomes.full.tokensUsed}</dd>
+        </div>
+        <div class="sc-stat-row">
+          <dt>Outcome</dt>
+          <dd id="simFullMissed">{first.outcomes.full.rulesMissed}</dd>
+        </div>
+      </dl>
+    </div>
+  </div>
+
+  <!-- Optional Technical Disclosure -->
+  <details class="sc-details">
+    <summary>What exactly fired? (<code id="simSchemaSlug">⬡ {first.schemaSlug}</code>)</summary>
+    <div class="sc-details-body">
+      <ul class="sc-bullets" id="simTriggerBullets">
+        {first.triggers.map((tr) => (
+          <li>
+            <strong>{tr.kind}:</strong> {tr.label}
+          </li>
+        ))}
+      </ul>
+      <p class="sc-footnote" id="simTelemetryNote">{first.outcomes.full.telemetryNote}</p>
+    </div>
+  </details>
+
+  <script type="application/json" id="simPayloadJson" set:html={JSON.stringify(simulators)} />
+</div>
+
+<script>
+  function initInterceptSimulator() {
+    const root = document.getElementById('interceptSimWidget');
+    const jsonEl = document.getElementById('simPayloadJson');
+    if (!root || !jsonEl) return;
+
+    const simulators = JSON.parse(jsonEl.textContent || '[]');
+    const fileBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-sim-id]'));
+
+    const coldVerdict = document.getElementById('simColdVerdict');
+    const coldFiles = document.getElementById('simColdFiles');
+    const coldTokens = document.getElementById('simColdTokens');
+    const coldMissed = document.getElementById('simColdMissed');
+
+    const adviseCmd = document.getElementById('simAdviseCmd');
+    const directiveText = document.getElementById('simDirectiveText');
+    const fullFiles = document.getElementById('simFullFiles');
+    const fullTokens = document.getElementById('simFullTokens');
+    const fullMissed = document.getElementById('simFullMissed');
+
+    const schemaSlug = document.getElementById('simSchemaSlug');
+    const triggerBullets = document.getElementById('simTriggerBullets');
+    const telemetryNote = document.getElementById('simTelemetryNote');
+
+    const esc = (s: string) =>
+      String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    function renderSim(sim: any) {
+      if (!sim) return;
+      const cleanPath = String(sim.filePath || '').replace(/\s*\(.*\)$/, '');
+      const cold = sim.outcomes.cold;
+      const full = sim.outcomes.full;
+
+      if (coldVerdict) coldVerdict.textContent = `${cold.statusLabel}.`;
+      if (coldFiles) coldFiles.textContent = cold.filesRead;
+      if (coldTokens) coldTokens.textContent = cold.tokensUsed;
+      if (coldMissed) coldMissed.textContent = cold.rulesMissed;
+
+      if (adviseCmd) adviseCmd.textContent = `engrams advise ${cleanPath}`;
+      if (directiveText) directiveText.textContent = sim.directive;
+      if (fullFiles) fullFiles.textContent = full.filesRead;
+      if (fullTokens) fullTokens.textContent = full.tokensUsed;
+      if (fullMissed) fullMissed.textContent = full.rulesMissed;
+
+      if (schemaSlug) schemaSlug.textContent = `⬡ ${sim.schemaSlug}`;
+      if (triggerBullets) {
+        triggerBullets.innerHTML = (sim.triggers || [])
+          .map((tr: any) => `<li><strong>${esc(tr.kind)}:</strong> ${esc(tr.label)}</li>`)
+          .join('');
+      }
+      if (telemetryNote) telemetryNote.textContent = full.telemetryNote;
+    }
+
+    fileBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.simId;
+        const found = simulators.find((s: any) => s.id === id);
+        if (!found) return;
+        fileBtns.forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        renderSim(found);
+      });
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initInterceptSimulator);
+  } else {
+    initInterceptSimulator();
+  }
+</script>
+
+<style>
+  .sim-compare {
+    background: #ffffff;
+    border: 1px solid #e2e5ec;
+    border-radius: 8px;
+    box-shadow: 0 12px 34px rgba(27, 32, 33, 0.05);
+    overflow: hidden;
+  }
+
+  .sc-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    padding: 0.9rem 1.35rem;
+    background: #f8f9fb;
+    border-bottom: 1px solid #e6e8ee;
+  }
+
+  .sc-prompt {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--c-night);
+  }
+
+  .sc-file-tabs {
+    display: flex;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .sc-file-btn {
+    appearance: none;
+    max-width: 100%;
+    padding: 0.36rem 0.72rem;
+    border: 1px solid #d5d9e2;
+    border-radius: 5px;
+    background: #ffffff;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+  }
+
+  .sc-file-btn code {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--c-slate);
+    background: transparent;
+    border: none;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .sc-file-btn:hover {
+    border-color: var(--c-burgundy);
+  }
+
+  .sc-file-btn.is-active {
+    background: var(--c-burgundy);
+    border-color: var(--c-burgundy);
+  }
+
+  .sc-file-btn.is-active code {
+    color: #ffffff;
+  }
+
+  /* Two Symmetric Columns */
+  .sc-cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  @media (max-width: 860px) {
+    .sc-cols {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .sc-col {
+    padding: 1.5rem 1.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+    min-width: 0;
+  }
+
+  .sc-col-cold {
+    background: #fafbfc;
+    border-right: 1px solid #e6e8ee;
+  }
+
+  @media (max-width: 860px) {
+    .sc-col-cold {
+      border-right: none;
+      border-bottom: 1px solid #e6e8ee;
+    }
+  }
+
+  .sc-col-good {
+    background: #ffffff;
+  }
+
+  .sc-col-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .sc-tag {
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    padding: 0.18rem 0.55rem;
+    border-radius: 3px;
+  }
+
+  .sc-tag.is-cold {
+    background: #e9ecf2;
+    color: var(--c-slate);
+  }
+
+  .sc-tag.is-good {
+    background: var(--c-burgundy);
+    color: #ffffff;
+  }
+
+  .sc-sub {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--c-slate);
+  }
+
+  .sc-cmd {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--c-burgundy);
+    background: #fff5f7;
+    border: none;
+    padding: 0.18rem 0.45rem;
+    border-radius: 3px;
+    overflow-wrap: anywhere;
+  }
+
+  .sc-lead-box {
+    margin: 0;
+    font-size: 0.96rem;
+    line-height: 1.58;
+    min-height: 4.7em;
+  }
+
+  .sc-lead-box.is-cold {
+    color: var(--c-slate);
+  }
+
+  .sc-lead-box.is-good {
+    color: var(--c-night);
+    padding-left: 0.9rem;
+    border-left: 3px solid var(--c-burgundy);
+  }
+
+  .sc-stats {
+    margin: auto 0 0;
+    padding-top: 0.9rem;
+    border-top: 1px solid #e6e8ee;
+    display: flex;
+    flex-direction: column;
+    gap: 0.48rem;
+  }
+
+  .sc-stat-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+    font-size: 0.86rem;
+  }
+
+  .sc-stat-row dt {
+    color: var(--c-slate);
+  }
+
+  .sc-stat-row dd {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-weight: 800;
+    color: var(--c-night);
+    text-align: right;
+  }
+
+  .sc-stats.is-good .sc-stat-row dd {
+    color: var(--c-burgundy);
+  }
+
+  .sc-details {
+    border-top: 1px solid #e6e8ee;
+    background: #fafbfc;
+    padding: 0.7rem 1.35rem;
+    font-size: 0.82rem;
+    color: var(--c-slate);
+  }
+
+  .sc-details summary {
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--c-slate);
+  }
+
+  .sc-details summary:hover {
+    color: var(--c-burgundy);
+  }
+
+  .sc-details summary code {
+    font-size: 0.95em;
+    color: var(--c-burgundy);
+    background: transparent;
+    border: none;
+    padding: 0;
+  }
+
+  .sc-details-body {
+    margin-top: 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .sc-bullets {
+    margin: 0;
+    padding-left: 1.15rem;
+    line-height: 1.5;
+  }
+
+  .sc-bullets strong {
+    color: var(--c-night);
+  }
+
+  .sc-footnote {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: #5c6274;
+  }
+</style>

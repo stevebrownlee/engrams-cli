@@ -28,13 +28,13 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
       <div class="loop-step">
         <span class="loop-num">3</span>
         <strong>Surface</strong>
-        <small><code>prime</code>, <code>relevant</code> and <code>graph</code> bring it back at the right moment</small>
+        <small><code>prime</code> and <code>advise</code> deliver active playbooks &amp; rules before edits</small>
       </div>
       <div class="loop-arrow">→</div>
       <div class="loop-step">
         <span class="loop-num">4</span>
-        <strong>Act</strong>
-        <small>you make a better-informed choice — which gets stored</small>
+        <strong>Close &amp; Compound</strong>
+        <small><code>session close</code> tallies saved reads &amp; proposes new playbooks</small>
       </div>
     </div>
     <p class="loop-cycle muted">…and step 4 feeds straight back into step 1.</p>
@@ -65,31 +65,23 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
   </div>
 
   <div class="reveal">
-    <h2>3 · Surface — the right context, unprompted</h2>
+    <h2>3 · Surface — the right playbook before a line is written</h2>
     <p>
-      This is the step that makes engrams an advisor rather than an archive.
-      <code>engrams prime</code> loads the decisions, patterns, and active work relevant to the
-      session before anything else runs. <code>engrams relevant &lt;paths&gt;</code> pulls the
-      reasoning anchored to the exact files about to be edited. <code>engrams graph</code> and
-      <code>engrams decision search</code> answer the exploratory questions. Nothing here waits
-      for you to remember that the context exists.
+      This is the step that makes Engrams an advisor rather than an archive.
+      <code>engrams prime</code> loads active playbooks (Schemas), recent decisions, and current focus at session start.
+      <code>engrams advise &lt;paths&gt;</code> fires right before your AI edits or creates a file—returning matching playbooks, contracts, and pattern checks in ~1ms.
+      <code>engrams brief</code> and <code>engrams query</code> handle deep feature questions without exploratory file reads.
     </p>
   </div>
 
   <div class="reveal">
-    <h2>4 · Act — decide with the full picture, then feed the loop</h2>
+    <h2>4 · Close &amp; Compound — approve new playbooks at session end</h2>
     <p>
-      You and the agent act on advice instead of guesses: a settled debate stays settled, a
-      registered pattern passes <code>engrams check --staged</code> before it can be violated,
-      a contradiction gets caught while it is still a diff. And whatever you decide next is a
-      new decision — stored, linked, and ready to advise the next session. The output of the
-      loop is a smarter loop.
+      At the end of a task, <code>engrams session close</code> records how many file reads your playbooks saved and checks whether 3+ uncovered decisions now form a recurring thread. When they do, your agent drafts a plain-English playbook proposal and asks you to confirm it—making the very next session faster than the last.
     </p>
     <div class="callout tip">
       <strong>Compounding, measured</strong>
-      This repo ran the loop for 26 days: one link on day 1 became a 29-link reasoning web —
-      amplified by engrams into 802 total edges. Nothing about the tool changed in that time.
-      The graph did. That is the entire thesis.
+      In its first 26 days (v0.9.0 milestone), this repository grew from 1 link to 802 derived and manual edges. By v0.17.0, that same daily loop reached <strong>318 nodes, 808 edges, and 3 active playbooks</strong> guiding 130+ sessions.
     </div>
   </div>
 
