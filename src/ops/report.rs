@@ -24,6 +24,9 @@ struct DashboardPayload {
     progress: Vec<Progress>,
     patterns: Vec<Pattern>,
     custom_data: Vec<CustomData>,
+    /// Confirmed schemas in `schema list` shape; `member_of` rows in `links`
+    /// connect them to their members.
+    schemas: Value,
     links: Vec<Link>,
 }
 pub fn open(
@@ -40,6 +43,7 @@ pub fn open(
     let progress = query_progress(conn, -1)?;
     let patterns = query_patterns(conn, -1)?;
     let custom_data = query_custom_data(conn)?;
+    let schemas = crate::ops::schemas::list::list(conn, None)?["schemas"].take();
     let links = query_links(conn, -1)?;
 
     let counts = serde_json::json!({
@@ -47,6 +51,7 @@ pub fn open(
         "progress": progress.len(),
         "patterns": patterns.len(),
         "custom_data": custom_data.len(),
+        "schemas": schemas.as_array().map_or(0, Vec::len),
         "links": links.len(),
     });
 
@@ -60,6 +65,7 @@ pub fn open(
         progress,
         patterns,
         custom_data,
+        schemas,
         links,
     };
 

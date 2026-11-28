@@ -415,6 +415,23 @@ function buildGraphData() {
     nodeMap.set(id, node);
   });
 
+  // Schemas: membership edges come from `member_of` / `has_member` links below.
+  ENGRAMS_DATA.schemas.forEach(s => {
+    const id = `schema:${s.id}`;
+    const node = {
+      data: {
+        id,
+        label: truncate(s.name),
+        type: 'schema',
+        color: '#e64980',
+        borderWidth: 1,
+        borderColor: '#c2255c',
+        raw: s
+      }
+    };
+    nodeMap.set(id, node);
+  });
+
   // Keep track of node degrees
   const nodeDegrees = new Map();
   const incrementDegree = (id) => {
@@ -673,6 +690,14 @@ function renderGraph() {
         }
       },
       {
+        // Schemas render at twice the base node size.
+        selector: 'node[type = "schema"]',
+        style: {
+          'width': '80px',
+          'height': '80px'
+        }
+      },
+      {
         selector: 'edge',
         style: {
           'width': 1.5,
@@ -710,6 +735,13 @@ function renderGraph() {
           'border-color': '#000000',
           'width': '46px',
           'height': '46px'
+        }
+      },
+      {
+        selector: 'node[type = "schema"].highlighted-node',
+        style: {
+          'width': '92px',
+          'height': '92px'
         }
       },
       {
@@ -902,8 +934,16 @@ function showNodeDetail(nodeData) {
     addField('Value', raw.value);
   } else if (nodeData.type === 'pr') {
     addField('PR URL', raw.url);
+  } else if (nodeData.type === 'schema') {
+    addField('Name', raw.name);
+    addField('Statement', raw.statement);
+    addField('Summary', raw.summary);
+    addField('Kind', raw.kind);
+    addField('Status', raw.status);
+    addField('Members', raw.member_count);
+    addField('Scope', raw.scope);
   }
-  addField('Timestamp', formatDate(raw.timestamp));
+  addField('Timestamp', formatDate(raw.timestamp || raw.updated_at));
 
   // Connections list in details
   const linksList = document.getElementById('detail-links-list');
@@ -1043,6 +1083,8 @@ function applySearch() {
       if (raw.description) fullText += ' ' + raw.description.toLowerCase();
       if (raw.rationale) fullText += ' ' + raw.rationale.toLowerCase();
       if (raw.implementation_details) fullText += ' ' + raw.implementation_details.toLowerCase();
+      if (raw.statement) fullText += ' ' + raw.statement.toLowerCase();
+      if (raw.summary) fullText += ' ' + raw.summary.toLowerCase();
       if (raw.category) fullText += ' ' + raw.category.toLowerCase();
       if (raw.key) fullText += ' ' + raw.key.toLowerCase();
       if (raw.tags && Array.isArray(raw.tags)) {

@@ -178,7 +178,7 @@ engrams graph chain --item-type decision --item-id 7 --rel supersedes`}</code></
   <pre><code>{`engrams activity [--hours <N>] [--limit-per-type <LIMIT>]`}</code></pre>
 
   <h3>13. <code>report</code></h3>
-  <p>Generate a structured project knowledge report of active context, progress, decisions, patterns, and links. Output is always JSON. Can be filtered by a specific topic. Or, open a browser-based HTML dashboard using the <code>open</code> subcommand.</p>
+  <p>Generate a structured project knowledge report of active context, progress, decisions, patterns, and links. Output is always JSON. Can be filtered by a specific topic. Or, open a browser-based HTML dashboard using the <code>open</code> subcommand. The dashboard's knowledge graph draws each confirmed schema as a node twice the size of the others, joined to its members by <code>member_of</code> / <code>has_member</code> edges.</p>
   <pre><code>{`# Generate full report in JSON format
 engrams report
 

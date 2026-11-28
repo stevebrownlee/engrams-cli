@@ -54,7 +54,7 @@ Repeatable flags (`--anchor`, `--pr`, `--path`) take the same option many times.
 | Context revision history | `engrams history <product-context|active-context> [--name <track>] [--version <n>] [--limit 50] [--all]` |
 | Health audit | `engrams doctor` (anchors, links, drift, orphans, rebuild advice, cycles, vocab) |
 | Structured report by topic | `engrams report <context|progress|decisions|patterns|links>` |
-| HTML dashboard | `engrams report open [--no-browser] [--out <path>]` (knowledge-graph visualization) |
+| HTML dashboard | `engrams report open [--no-browser] [--out <path>]` (knowledge-graph visualization; confirmed schemas appear as double-size nodes linked to their members) |
 | Plain onboarding text | `engrams instructions` (raw markdown agent prompt) |
 
 ### Graph queries (`engrams graph ...`)
