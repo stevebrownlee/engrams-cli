@@ -6,18 +6,18 @@ class Engrams < Formula
   if OS.mac?
     if Hardware::CPU.intel?
       url "https://github.com/stevebrownlee/engrams-cli/releases/download/v#{version}/engrams-x86_64-apple-darwin.tar.gz"
-      sha256 "039ea90551ba4f5d0ba7e59e0aba96e3f6cc5c6829ba73523f246f1d8414ecb6"
+      sha256 "7c21515ffa48c2825233b014daf2fdbcba0c88f17deb9e5b15034e9c5e3851ab"
     elsif Hardware::CPU.arm?
       url "https://github.com/stevebrownlee/engrams-cli/releases/download/v#{version}/engrams-aarch64-apple-darwin.tar.gz"
-      sha256 "c09e08011393c84547903cec3245811c425a6880bd301c06cdbe8da7ce21fc8b"
+      sha256 "8719226db958d1f3d1a49d346eb8317fd35ab0090040fce94ef5993e66c83846"
     end
   elsif OS.linux?
     if Hardware::CPU.intel?
       url "https://github.com/stevebrownlee/engrams-cli/releases/download/v#{version}/engrams-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "e5e7fe84d1f2bee9d702d82d485e03a04f5b5ac1cda2b976ed647ae46bf608a0"
+      sha256 "4578247c2538bf232fdf374cfdf2256bde89d67e3a812167a4142d01e2fd830f"
     elsif Hardware::CPU.arm?
       url "https://github.com/stevebrownlee/engrams-cli/releases/download/v#{version}/engrams-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "1678b8e3815f713cdbabe9b41b56c2a7c2324b227b9b73790c2a6fb5c61b74bc"
+      sha256 "65fa471658290e10029a0141f7e6ed5b00c2e3277d88a4c903f7e8dc89dd22f4"
     end
   end
 
