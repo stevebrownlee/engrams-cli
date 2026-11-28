@@ -8,6 +8,52 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
     Track the evolution of the Engrams CLI. Below is a detailed view of what was done in each version, the motivation behind the changes, and how they benefit developers.
   </p>
 
+  <h2>v0.17.1</h2>
+  <div class="release-block">
+    <h3>What was added</h3>
+    <ul>
+      <li>
+        <strong>Schemas in the <code>report open</code> knowledge graph:</strong> The HTML dashboard now includes confirmed schemas in its payload and draws each one as a node twice the size of every other node type (80px against 40px), joined to its members by the existing <code>member_of</code> / <code>has_member</code> links. The node-type filter and legend gain a <code>schema</code> entry, the detail panel shows a schema&apos;s statement, summary, kind, status, member count, and scope, and the command&apos;s JSON output reports a <code>schemas</code> count.
+      </li>
+      <li>
+        <strong>Write-ahead-log database connections:</strong> Every connection now opens with <code>journal_mode = WAL</code>, <code>synchronous = NORMAL</code>, and a 5-second <code>busy_timeout</code>, so concurrent agent sessions and hooks wait for a lock instead of failing. No migration is required; the database version stays at 17.
+      </li>
+      <li>
+        <strong>Faster retrieval, graph, and policy paths:</strong> <code>coverage</code> computes hop distances with one multi-source breadth-first walk instead of one walk per file, <code>graph rebuild</code> memoizes co-change and co-anchor work, <code>--compact</code> output is written in a single linear pass, <code>prime</code> caches its graph summary until the graph changes, <code>doctor</code> runs one <code>git diff</code> per distinct commit rather than one per anchor, <code>batch</code> defers side effects to the end of the transaction, and <code>check</code> batches ast-grep runs per pattern and language and only looks for <code>sg</code> when an in-scope pattern needs it.
+      </li>
+      <li>
+        <strong>Documentation site overhaul:</strong> A shorter benefit-first landing page, a new <code>/atlas</code> knowledge atlas with interactive visualizations, a runnable Quick Start, and a unified design system across the docs.
+      </li>
+    </ul>
+
+    <h3>What was fixed</h3>
+    <ul>
+      <li>
+        <strong>Archived items stay out of the way:</strong> Archived decisions and patterns are hidden from listings unless <code>--include-archived</code> is passed, and archived checkable patterns are skipped by <code>check</code> and pruned from the exported <code>.omp/rules/</code> files.
+      </li>
+      <li>
+        <strong>Export and import integrity:</strong> <code>export</code> removes Markdown files for records that no longer exist, so a deleted record can no longer be resurrected by a later <code>import</code>.
+      </li>
+      <li>
+        <strong>Policy checks:</strong> Patterns whose names produce the same slug now export to distinct rule files, regex checks match chains that <code>rustfmt</code> wrapped across lines and report the correct line number, and single-line and multi-line hits in the same file are both reported.
+      </li>
+      <li>
+        <strong>Retrieval:</strong> <code>brief</code> handles progress entries with a null or integer parent and returns neighbors beyond the first hop at <code>--depth 2</code> and <code>3</code>, <code>query</code> no longer repeats tags in <code>miss_guidance</code>, and <code>prime</code> refreshes its cached graph summary when an unlinked row is deleted.
+      </li>
+      <li>
+        <strong>CLI input and output:</strong> <code>usage --since 2w</code> returns the records from that window, error payloads containing quotes, backslashes, or newlines remain valid JSON, and <code>doctor</code> reports dangling links that point at schemas or code nodes, including under <code>--fix</code>.
+      </li>
+      <li>
+        <strong>Migration and validation edge cases:</strong> A pre-v17 database is rejected cleanly by ordinary commands and opens normally once <code>engrams migrate</code> has run, and schema member anchors and <code>advise</code> reject non-canonical text ids.
+      </li>
+    </ul>
+
+    <h3>Why it was done</h3>
+    <p>
+      Schema membership was already stored as links, but the dashboard had no schema nodes to attach those links to, so the concepts that organize a knowledge base were invisible in the one view meant to show its shape. The rest of the release comes from a full-repository audit after v0.17.0 that looked for avoidable allocation, repeated queries, and quadratic scans, and found functional bugs along the way. v0.17.1 ships those fixes and speedups together with regression tests for each audited area.
+    </p>
+  </div>
+
   <h2>v0.17.0</h2>
   <div class="release-block">
     <h3>What was added</h3>
