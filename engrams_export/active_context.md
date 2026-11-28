@@ -1,7 +1,7 @@
 ---
 identifier: active_context
 title: Active Context
-created: 2026-11-13T00:40:43Z
+created: 2026-11-28T06:10:34Z
 ---
 # Active Context
 
@@ -83,9 +83,10 @@ created: 2026-11-13T00:40:43Z
     "schema_runtime": "shipped in v0.15.0",
     "last_completed_spec": "0008-schema-prompts-at-session-close",
     "schema_version": 17,
-    "latest_branch": "perf/zero-cost-audit"
+    "latest_branch": "perf/zero-cost-audit",
+    "last_change": "report open draws confirmed schemas as double-size graph nodes with member_of/has_member edges (decision 107); source and docs edits uncommitted on main"
   },
-  "version": 57,
-  "updated_at": "2026-11-13T00:40:43Z"
+  "version": 58,
+  "updated_at": "2026-11-28T06:10:34Z"
 }
 ```

@@ -8839,5 +8839,320 @@
     "arg": "src/ops/graph/rebuild.rs",
     "node_kind": "system_pattern",
     "node_id": 12
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "schema",
+    "node_id": 1
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "schema",
+    "node_id": 2
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "schema",
+    "node_id": 3
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 105
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 93
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 106
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 99
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 98
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 97
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 96
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 94
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 103
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 102
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 104
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 89
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 85
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 81
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 46
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 15
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "system_pattern",
+    "node_id": 12
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "system_pattern",
+    "node_id": 11
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "system_pattern",
+    "node_id": 10
+  },
+  {
+    "ts": "2026-11-14T21:22:43Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "system_pattern",
+    "node_id": 9
+  },
+  {
+    "ts": "2026-11-28T05:56:48Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "schema",
+    "node_id": 1
+  },
+  {
+    "ts": "2026-11-28T05:56:48Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "schema",
+    "node_id": 2
+  },
+  {
+    "ts": "2026-11-28T05:56:48Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "schema",
+    "node_id": 3
+  },
+  {
+    "ts": "2026-11-28T05:56:48Z",
+    "cmd": "prime",
+    "arg": null,
+    "node_kind": "decision",
+    "node_id": 105
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "schema",
+    "node_id": 1
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "decision",
+    "node_id": 27
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "decision",
+    "node_id": 67
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 7
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 8
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 9
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 10
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 11
+  },
+  {
+    "ts": "2026-11-28T05:57:20Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 12
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "schema",
+    "node_id": 1
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "decision",
+    "node_id": 27
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "decision",
+    "node_id": 67
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 7
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 8
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 9
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 10
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 11
+  },
+  {
+    "ts": "2026-11-28T06:03:21Z",
+    "cmd": "advise",
+    "arg": "src/ops/report.rs",
+    "node_kind": "system_pattern",
+    "node_id": 12
   }
 ]
